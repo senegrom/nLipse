@@ -153,6 +153,58 @@ class PlotControllerTest {
         assertTrue(zoomedOut.rangeChanged());
     }
 
+    /**
+     * The stock levels 14.5..45 miss the stock view, so the first render fits
+     * them. The next pan or zoom that touched 14.5 went back to the request
+     * nobody had seen: one wheel notch out left contours in the corners only.
+     */
+    @Test
+    void levelsThatNeverMetTheFieldGiveWayToTheirFit() {
+        final FieldExtrema stock = new FieldExtrema(4, 14, new Point2(0, 0), new Point2(1, 1));
+        final FieldExtrema zoomedOut = new FieldExtrema(4, 16, new Point2(0, 0), new Point2(1, 1));
+        PlotController.LevelRequest request = new PlotController.LevelRequest(14.5, 45, false);
+
+        final PlotController.RangeResolution fitted = PlotController.resolveRange(
+                0, 45, 14.5, 45, request.minimum(), request.maximum(),
+                PlotController.RangeAdjustment.CLAMP, Optional.of(stock), true);
+        request = request.after(PlotController.RangeAdjustment.CLAMP, fitted);
+        assertEquals(new PlotController.LevelRequest(4.5, 13.5, true), request);
+
+        final PlotController.RangeResolution after = PlotController.resolveRange(
+                4, 14, fitted.levelMin(), fitted.levelMax(), request.minimum(), request.maximum(),
+                PlotController.RangeAdjustment.CLAMP, Optional.of(zoomedOut), true);
+        assertEquals(4.5, after.levelMin());
+        assertEquals(13.5, after.levelMax());
+        assertFalse(after.rangeChanged());
+    }
+
+    /** Levels that were on screen once survive a view that misses them altogether. */
+    @Test
+    void levelsSeenBeforeReturnAfterAViewThatMissesThem() {
+        final FieldExtrema elsewhere = new FieldExtrema(1, 2, new Point2(0, 0), new Point2(1, 1));
+        PlotController.LevelRequest request = new PlotController.LevelRequest(12, 18, false);
+
+        request = request.after(PlotController.RangeAdjustment.NONE, PlotController.resolveRange(
+                0, 18, 12, 18, 12, 18, PlotController.RangeAdjustment.NONE, Optional.of(EXTREMA), true));
+        assertEquals(new PlotController.LevelRequest(12, 18, true), request);
+
+        final PlotController.RangeResolution missed = PlotController.resolveRange(
+                10, 20, 12, 18, request.minimum(), request.maximum(),
+                PlotController.RangeAdjustment.CLAMP, Optional.of(elsewhere), true);
+        assertEquals(1.05, missed.levelMin());
+        request = request.after(PlotController.RangeAdjustment.CLAMP, missed);
+        assertEquals(new PlotController.LevelRequest(12, 18, true), request);
+    }
+
+    @Test
+    void anExplicitFitBecomesTheRequest() {
+        final PlotController.RangeResolution fit = PlotController.resolveRange(
+                10, 20, 12, 18, 12, 18, PlotController.RangeAdjustment.AUTO_FIT, Optional.of(EXTREMA), true);
+
+        assertEquals(new PlotController.LevelRequest(10.5, 19.5, true),
+                new PlotController.LevelRequest(12, 18, true).after(PlotController.RangeAdjustment.AUTO_FIT, fit));
+    }
+
     @Test
     void clampRefitsOnlyWhenTheRequestedLevelsMissTheField() {
         final PlotController.RangeResolution disjoint = PlotController.resolveRange(

@@ -1,17 +1,22 @@
 package nlipse.ui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.Frame;
 import java.awt.event.ActionEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.MouseEvent;
+import java.awt.event.MouseWheelEvent;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.swing.SwingUtilities;
 import nlipse.model.Focus;
 import nlipse.model.PlotConfig;
 import nlipse.model.PlotModel;
 import nlipse.render.AsyncRenderService;
 import nlipse.render.PlotRenderer;
+import nlipse.render.RenderQuality;
 import nlipse.render.Viewport;
 import org.junit.jupiter.api.Test;
 
@@ -50,6 +55,73 @@ class PlotControllerInteractionIT {
                 view.dispose();
             }
         });
+    }
+
+    /**
+     * The stock levels miss the field in the stock view, so the first render
+     * fits them to it. Zooming out one notch then went back to the levels nobody
+     * had seen, and the contours were gone but for the corners.
+     */
+    @Test
+    void theFirstZoomKeepsTheLevelsFittedAtTheStart() throws Exception {
+        final PlotModel model = new PlotModel(PlotConfig.defaults());
+        final PlotRenderer renderer = new PlotRenderer();
+        final AtomicInteger fullRenders = new AtomicInteger();
+        final AsyncRenderService service = new AsyncRenderService((request, token) -> {
+            final var result = renderer.render(request, token);
+            if (result.quality() == RenderQuality.FULL) {
+                fullRenders.incrementAndGet();
+            }
+            return result;
+        });
+        final PlotWindow[] view = new PlotWindow[1];
+        final PlotController[] controller = new PlotController[1];
+        SwingUtilities.invokeAndWait(() -> {
+            view[0] = new PlotWindow(model.snapshot(), "zoom regression");
+            controller[0] = new PlotController(model, view[0], renderer, service);
+            view[0].setExtendedState(Frame.NORMAL);
+            view[0].setSize(1000, 700);
+            view[0].setVisible(true);
+        });
+        try {
+            awaitFullRender(fullRenders, 0);
+            final List<Double> fitted = levels(model);
+            assertTrue(fitted.get(1) < PlotConfig.defaults().distanceMin(), "not fitted: " + fitted);
+
+            final int before = fullRenders.get();
+            SwingUtilities.invokeAndWait(() -> view[0].canvas.dispatchEvent(new MouseWheelEvent(view[0].canvas,
+                    MouseEvent.MOUSE_WHEEL, System.currentTimeMillis(), 0, 300, 300, 0, false,
+                    MouseWheelEvent.WHEEL_UNIT_SCROLL, 3, 1)));
+            awaitFullRender(fullRenders, before);
+            assertEquals(fitted, levels(model));
+        } finally {
+            SwingUtilities.invokeAndWait(() -> {
+                controller[0].close();
+                view[0].dispose();
+            });
+        }
+    }
+
+    /** Waits for a full render after the first {@code before}, and until none has followed for a second. */
+    private static void awaitFullRender(final AtomicInteger fullRenders, final int before) throws Exception {
+        final long deadline = System.nanoTime() + 60_000_000_000L;
+        int seen = before;
+        int quiet = 0;
+        while (seen == before || quiet < 10) {
+            assertTrue(System.nanoTime() < deadline, "no settled full render within a minute");
+            Thread.sleep(100);
+            quiet = fullRenders.get() == seen ? quiet + 1 : 0;
+            seen = fullRenders.get();
+        }
+    }
+
+    private static List<Double> levels(final PlotModel model) throws Exception {
+        final double[] levels = new double[2];
+        SwingUtilities.invokeAndWait(() -> {
+            levels[0] = model.getDistanceMin();
+            levels[1] = model.getDistanceMax();
+        });
+        return List.of(levels[0], levels[1]);
     }
 
     private static void mouse(final PlotWindow view, final int id, final int x, final int y) {

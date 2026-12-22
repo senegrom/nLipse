@@ -74,6 +74,32 @@ public final class PlotController implements AutoCloseable {
             boolean adjustmentDeferred) {
     }
 
+    /**
+     * The level range the user last asked for (slider, fit, load); the model
+     * holds its display, clamped to the visible field.
+     *
+     * @param met whether the range has overlapped a sampled field yet
+     */
+    record LevelRequest(double minimum, double maximum, boolean met) {
+        /**
+         * The request after an exact full render. A fit is an explicit choice
+         * and becomes the request. A clamp refits levels that miss the field
+         * altogether. If they have never met it, as the stock levels in the
+         * stock view or those of a loaded setup, that fit is the only range the
+         * user has seen. It becomes the request too, or the next pan or zoom
+         * would jump to levels nobody chose in this view. A range that has been
+         * on screen stays the request, so it returns when the view returns.
+         */
+        LevelRequest after(final RangeAdjustment adjustment, final RangeResolution resolution) {
+            final boolean meets = minimum <= resolution.fullMax() && maximum >= resolution.fullMin();
+            if (adjustment == RangeAdjustment.AUTO_FIT
+                    || adjustment == RangeAdjustment.CLAMP && !meets && !met) {
+                return new LevelRequest(resolution.levelMin(), resolution.levelMax(), true);
+            }
+            return new LevelRequest(minimum, maximum, met || meets);
+        }
+    }
+
     private final PlotModel model;
     private final PlotWindow view;
     private final PlotRenderer renderer;
@@ -92,9 +118,7 @@ public final class PlotController implements AutoCloseable {
     private double sampledMax;
     private boolean sampledRangeApproximate;
     private RangeAdjustment pendingRangeAdjustment = RangeAdjustment.CLAMP;
-    /** The level range the user last chose (slider, fit, load); the model holds its clamped display. */
-    private double requestedMin;
-    private double requestedMax;
+    private LevelRequest levelRequest;
     private DistanceField cursorField;
     /** Format of an accepted export still being rendered or written, else null. */
     private String activeExport;
@@ -900,13 +924,9 @@ public final class PlotController implements AutoCloseable {
         // Only the dragged bound becomes a new request. The other one stays what
         // the user last asked for, not its clamped display value, or dragging
         // one knob after a zoom-in would ratchet the range again.
-        if (minimumChanged) {
-            requestedMin = newMinimum;
-            requestedMax = Math.max(requestedMax, newMaximum);
-        } else {
-            requestedMax = newMaximum;
-            requestedMin = Math.min(requestedMin, newMinimum);
-        }
+        levelRequest = minimumChanged
+                ? new LevelRequest(newMinimum, Math.max(levelRequest.maximum(), newMaximum), true)
+                : new LevelRequest(Math.min(levelRequest.minimum(), newMinimum), newMaximum, true);
         pendingRangeAdjustment = RangeAdjustment.NONE;
         syncSlidersFromModel();
         if (source.getValueIsAdjusting()) {
@@ -971,20 +991,18 @@ public final class PlotController implements AutoCloseable {
 
         final RangeResolution resolution = resolveRange(
                 fullMin, fullMax, model.getDistanceMin(), model.getDistanceMax(),
-                requestedMin, requestedMax, pendingRangeAdjustment, result.extrema(), trustedExtrema);
+                levelRequest.minimum(), levelRequest.maximum(), pendingRangeAdjustment,
+                result.extrema(), trustedExtrema);
         fullMin = resolution.fullMin();
         fullMax = resolution.fullMax();
-        final boolean fitApplied = pendingRangeAdjustment == RangeAdjustment.AUTO_FIT
-                && !resolution.adjustmentDeferred() && extrema != null;
+        if (trustedExtrema && extrema != null) {
+            levelRequest = levelRequest.after(pendingRangeAdjustment, resolution);
+        }
         if (!resolution.adjustmentDeferred()) {
             pendingRangeAdjustment = RangeAdjustment.NONE;
         }
         if (resolution.rangeChanged()) {
             model.setDistanceRange(resolution.levelMin(), resolution.levelMax());
-        }
-        if (fitApplied) {
-            // A fit is the user's (or a family switch's) explicit level choice.
-            rememberRequestedRange();
         }
 
         syncSlidersFromModel();
@@ -1118,10 +1136,9 @@ public final class PlotController implements AutoCloseable {
         rememberRequestedRange();
     }
 
-    /** The model's current levels become the range later clamps start from. */
+    /** The model's levels, set at the start or by a load, become the range later clamps start from. */
     private void rememberRequestedRange() {
-        requestedMin = model.getDistanceMin();
-        requestedMax = model.getDistanceMax();
+        levelRequest = new LevelRequest(model.getDistanceMin(), model.getDistanceMax(), false);
     }
 
     private void markRangeAdjustment(final RangeAdjustment adjustment) {
@@ -1148,12 +1165,12 @@ public final class PlotController implements AutoCloseable {
 
     /** The lower level a later clamp starts from; for Swing tests, like {@link #pinSliderDomain}. */
     double requestedMinimum() {
-        return requestedMin;
+        return levelRequest.minimum();
     }
 
     /** The upper level a later clamp starts from; for Swing tests, like {@link #pinSliderDomain}. */
     double requestedMaximum() {
-        return requestedMax;
+        return levelRequest.maximum();
     }
 
     private void syncSlidersFromModel() {
