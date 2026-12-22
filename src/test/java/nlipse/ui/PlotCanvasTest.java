@@ -12,6 +12,30 @@ import nlipse.render.RenderQuality;
 import nlipse.render.RenderResult;
 
 class PlotCanvasTest {
+    /** The badge used to vanish with every preview although the full picture was still to come. */
+    @Test
+    void theRenderingBadgeStaysUntilTheFullPicture() {
+        final BufferedImage source = new BufferedImage(200, 120, BufferedImage.TYPE_INT_ARGB);
+        final PlotCanvas canvas = new PlotCanvas();
+        canvas.setSize(200, 120);
+        canvas.setRendering(true);
+        final int[] badge = new int[RenderQuality.values().length];
+        for (final RenderQuality quality : RenderQuality.values()) {
+            canvas.setRenderResult(new RenderResult(source, 1, quality, Optional.empty(), 0));
+            final BufferedImage painted = new BufferedImage(200, 120, BufferedImage.TYPE_INT_RGB);
+            final Graphics2D graphics = painted.createGraphics();
+            canvas.paint(graphics);
+            graphics.dispose();
+            for (int x = 0; x < 120; x++) {
+                if ((painted.getRGB(x, 10) & 0xFF) < 128) {
+                    badge[quality.ordinal()]++;
+                }
+            }
+        }
+        assertTrue(badge[RenderQuality.PREVIEW.ordinal()] > 20, "no badge after a preview");
+        assertEquals(0, badge[RenderQuality.FULL.ordinal()], "a badge on the full picture");
+    }
+
     @Test
     void panPreviewTranslatesTheLastImageAndMarksExposedPixelsUncomputed() {
         final BufferedImage source = new BufferedImage(5, 3, BufferedImage.TYPE_INT_ARGB);

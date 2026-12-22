@@ -942,9 +942,10 @@ public final class PlotController implements AutoCloseable {
     }
 
     private void requestInteractiveRender() {
-        // Invalidate a completed callback that may already be queued for Swing
-        // before the debounce timers submit the replacement frame.
-        renderService.cancel();
+        // A full render of the state before this change must not settle the level
+        // range any more, even if its callback is already queued for Swing. A
+        // preview may finish: it is the live picture while the mouse moves.
+        renderService.cancelFullRender();
         view.canvas.setRendering(true);
         if (!previewTimer.isRunning()) {
             previewTimer.start();

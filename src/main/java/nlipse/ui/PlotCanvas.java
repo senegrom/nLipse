@@ -8,6 +8,7 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import javax.swing.JComponent;
+import nlipse.render.RenderQuality;
 import nlipse.render.RenderResult;
 
 /** Resizable image surface. Expensive plot construction happens elsewhere. */
@@ -35,7 +36,8 @@ final class PlotCanvas extends JComponent {
     void setRenderResult(final RenderResult result) {
         image = result.image();
         clearPanPreview();
-        rendering = false;
+        // After a preview the full picture is still to come
+        rendering = result.quality() == RenderQuality.PREVIEW;
         message = "";
         repaint();
     }

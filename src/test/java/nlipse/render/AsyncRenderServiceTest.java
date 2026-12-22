@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -21,6 +23,106 @@ import nlipse.model.Focus;
 import nlipse.model.PlotSnapshot;
 
 class AsyncRenderServiceTest {
+    /**
+     * During a drag, previews are asked for faster than they are drawn. Each new
+     * request used to cancel the running one, so none reached the screen.
+     */
+    @Test
+    void aRunningPreviewIsFinishedAndDeliveredBeforeANewerOne() throws Exception {
+        final CountDownLatch firstStarted = new CountDownLatch(1);
+        final CountDownLatch releaseFirst = new CountDownLatch(1);
+        final CountDownLatch lastDelivered = new CountDownLatch(1);
+        final List<Long> delivered = Collections.synchronizedList(new ArrayList<>());
+        final RenderEngine engine = (request, token) -> {
+            if (request.sequence() == 1) {
+                firstStarted.countDown();
+                await(releaseFirst);
+            }
+            token.throwIfCancelled();
+            return result(request);
+        };
+
+        try (AsyncRenderService service = new AsyncRenderService(engine, Runnable::run)) {
+            for (int index = 0; index < 5; index++) {
+                service.cancelFullRender();
+                service.submitInteractive(request(RenderQuality.PREVIEW), result -> {
+                    delivered.add(result.sequence());
+                    if (result.sequence() == 5) {
+                        lastDelivered.countDown();
+                    }
+                }, ignored -> { });
+                assertTrue(firstStarted.await(2, TimeUnit.SECONDS));
+            }
+            releaseFirst.countDown();
+
+            assertTrue(lastDelivered.await(2, TimeUnit.SECONDS));
+            assertEquals(List.of(1L, 5L), delivered, "the running one, then only the newest");
+        }
+    }
+
+    /** A full render, and a preview delivered after one, must not bring back an older state. */
+    @Test
+    void aFullRequestCutsARunningPreviewShort() throws Exception {
+        final CountDownLatch firstStarted = new CountDownLatch(1);
+        final CountDownLatch delivered = new CountDownLatch(1);
+        final List<Long> sequences = Collections.synchronizedList(new ArrayList<>());
+        final RenderEngine engine = (request, token) -> {
+            if (request.quality() == RenderQuality.PREVIEW) {
+                firstStarted.countDown();
+                while (!token.isCancelled()) {
+                    Thread.onSpinWait();
+                }
+                token.throwIfCancelled();
+            }
+            return result(request);
+        };
+
+        try (AsyncRenderService service = new AsyncRenderService(engine, Runnable::run)) {
+            service.submitInteractive(request(RenderQuality.PREVIEW),
+                    result -> sequences.add(result.sequence()), ignored -> { });
+            assertTrue(firstStarted.await(2, TimeUnit.SECONDS));
+            service.submitInteractive(request(RenderQuality.FULL), result -> {
+                sequences.add(result.sequence());
+                delivered.countDown();
+            }, ignored -> { });
+
+            assertTrue(delivered.await(2, TimeUnit.SECONDS));
+            assertEquals(List.of(2L), sequences);
+        }
+    }
+
+    /** A change makes a finished full render stale even while its callback waits in the event queue. */
+    @Test
+    void cancellingFullRendersSuppressesAQueuedFullResultButNotAPreview() throws Exception {
+        for (final RenderQuality quality : RenderQuality.values()) {
+            final CountDownLatch queued = new CountDownLatch(1);
+            final AtomicReference<Runnable> delivery = new AtomicReference<>();
+            final AtomicInteger callbacks = new AtomicInteger();
+            try (AsyncRenderService service = new AsyncRenderService(
+                    (request, token) -> result(request), runnable -> {
+                        delivery.set(runnable);
+                        queued.countDown();
+                    })) {
+                service.submitInteractive(request(quality),
+                        ignored -> callbacks.incrementAndGet(), ignored -> { });
+                assertTrue(queued.await(2, TimeUnit.SECONDS));
+
+                service.cancelFullRender();
+                delivery.get().run();
+
+                assertEquals(quality == RenderQuality.PREVIEW ? 1 : 0, callbacks.get(), quality.name());
+            }
+        }
+    }
+
+    private static void await(final CountDownLatch latch) {
+        try {
+            latch.await(5, TimeUnit.SECONDS);
+        } catch (final InterruptedException interrupted) {
+            throw new RenderCancelledException();
+        }
+    }
+
     @Test
     void newerSubmissionCancelsAndSuppressesOlderResult() throws Exception {
         final CountDownLatch firstStarted = new CountDownLatch(1);
@@ -40,10 +142,10 @@ class AsyncRenderServiceTest {
         };
 
         try (AsyncRenderService service = new AsyncRenderService(engine, Runnable::run)) {
-            service.submitInteractive(request(RenderQuality.PREVIEW),
+            service.submitInteractive(request(RenderQuality.FULL),
                     ignored -> callbacks.incrementAndGet(), ignored -> { });
             assertTrue(firstStarted.await(2, TimeUnit.SECONDS));
-            service.submitInteractive(request(RenderQuality.PREVIEW), result -> {
+            service.submitInteractive(request(RenderQuality.FULL), result -> {
                 callbacks.incrementAndGet();
                 deliveredSequence.set(result.sequence());
                 delivered.countDown();
@@ -101,12 +203,12 @@ class AsyncRenderServiceTest {
         };
 
         try (AsyncRenderService service = new AsyncRenderService(engine, Runnable::run)) {
-            service.submitInteractive(request(RenderQuality.PREVIEW),
+            service.submitInteractive(request(RenderQuality.FULL),
                     ignored -> callbacks.incrementAndGet(), ignored -> { });
             assertTrue(firstStarted.await(2, TimeUnit.SECONDS));
             for (int index = 0; index < 99; index++) {
                 final boolean last = index == 98;
-                service.submitInteractive(request(RenderQuality.PREVIEW), result -> {
+                service.submitInteractive(request(RenderQuality.FULL), result -> {
                     callbacks.incrementAndGet();
                     if (last) {
                         deliveredSequence.set(result.sequence());

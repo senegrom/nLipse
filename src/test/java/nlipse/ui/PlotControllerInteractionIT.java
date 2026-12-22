@@ -103,6 +103,41 @@ class PlotControllerInteractionIT {
         });
     }
 
+    /**
+     * Mouse events come every few milliseconds, a preview takes longer. Each event
+     * used to cancel the running preview, so the plot stood still during a drag.
+     */
+    @Test
+    void aDragShowsLivePreviews() throws Exception {
+        withPlot(PlotConfig.defaults(), 30, (model, view, fullRenders) -> {
+            final AtomicInteger previews = new AtomicInteger();
+            final int[] start = new int[2];
+            SwingUtilities.invokeAndWait(() -> {
+                view.renderInfo.addPropertyChangeListener("text", event -> {
+                    if (((String) event.getNewValue()).startsWith("Preview")) {
+                        previews.incrementAndGet();
+                    }
+                });
+                final Focus dragged = model.getFocus(0);
+                start[0] = (int) Math.round(model.getViewport().pixelX(dragged.x(), view.canvas.getWidth()));
+                start[1] = (int) Math.round(model.getViewport().pixelY(dragged.y(), view.canvas.getHeight()));
+                mouse(view, MouseEvent.MOUSE_PRESSED, start[0], start[1]);
+            });
+            final long deadline = System.nanoTime() + 20_000_000_000L;
+            for (int step = 1; previews.get() < 5; step++) {
+                assertTrue(System.nanoTime() < deadline, "only " + previews + " previews during 20 s of dragging");
+                final int x = start[0] - step % 200;
+                SwingUtilities.invokeAndWait(() -> mouse(view, MouseEvent.MOUSE_DRAGGED, x, start[1]));
+                Thread.sleep(8);
+            }
+
+            final int before = fullRenders.get();
+            SwingUtilities.invokeAndWait(() -> mouse(view, MouseEvent.MOUSE_RELEASED, start[0], start[1]));
+            awaitFullRender(fullRenders, before);
+            assertTrue(view.renderInfo.getText().startsWith("Full"), view.renderInfo.getText());
+        });
+    }
+
     @FunctionalInterface
     private interface PlotAction {
         void accept(PlotModel model, PlotWindow view, AtomicInteger fullRenders) throws Exception;
@@ -110,10 +145,22 @@ class PlotControllerInteractionIT {
 
     /** Opens a real window on a configuration, waits for its first full render and runs the action. */
     private static void withPlot(final PlotConfig config, final PlotAction action) throws Exception {
+        withPlot(config, 0, action);
+    }
+
+    private static void withPlot(final PlotConfig config, final long previewMillis,
+            final PlotAction action) throws Exception {
         final PlotModel model = new PlotModel(config);
         final PlotRenderer renderer = new PlotRenderer();
         final AtomicInteger fullRenders = new AtomicInteger();
         final AsyncRenderService service = new AsyncRenderService((request, token) -> {
+            if (request.quality() == RenderQuality.PREVIEW) {
+                final long end = System.nanoTime() + previewMillis * 1_000_000;
+                while (System.nanoTime() < end) {
+                    token.throwIfCancelled();
+                    Thread.onSpinWait();
+                }
+            }
             final var result = renderer.render(request, token);
             if (result.quality() == RenderQuality.FULL) {
                 fullRenders.incrementAndGet();

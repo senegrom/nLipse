@@ -8,9 +8,12 @@ import javax.swing.SwingUtilities;
 /**
  * Bounded single-worker scheduler for interactive renders and durable exports.
  *
- * <p>Interactive work is latest-wins: a newer request cancels the active or
- * pending interactive request and suppresses its callbacks. One durable export
- * may be active or queued and is never superseded by later interaction.</p>
+ * <p>Interactive work is latest-wins: a newer request replaces the pending one,
+ * cancels a full render and suppresses its callbacks. A preview that is already
+ * running is only cut short by a full request: during a drag it is the live
+ * picture, and newer previews arrive faster than one is drawn. One durable
+ * export may be active or queued and is never superseded by later
+ * interaction.</p>
  */
 public final class AsyncRenderService implements AutoCloseable {
     @FunctionalInterface
@@ -36,6 +39,10 @@ public final class AsyncRenderService implements AutoCloseable {
             this.onFailure = onFailure;
             this.exportOperation = exportOperation;
         }
+
+        boolean isPreview() {
+            return request.quality() == RenderQuality.PREVIEW;
+        }
     }
 
     private record Outcome(RenderResult result, Throwable failure) {
@@ -55,6 +62,8 @@ public final class AsyncRenderService implements AutoCloseable {
 
     private long nextSequence;
     private long latestInteractiveSequence = -1;
+    /** Interactive work up to this sequence was cancelled altogether, previews waiting for delivery included. */
+    private long cancelledSequence;
     private WorkItem active;
     private WorkItem pendingInteractive;
     private WorkItem pendingExport;
@@ -83,7 +92,8 @@ public final class AsyncRenderService implements AutoCloseable {
             cancel(pendingInteractive);
             pendingInteractive = new WorkItem(false, request.withSequence(sequence),
                     onSuccess, onFailure, null);
-            if (active != null && !active.export) {
+            if (active != null && !active.export
+                    && !(active.isPreview() && pendingInteractive.isPreview())) {
                 cancel(active);
                 worker.interrupt();
             }
@@ -253,21 +263,41 @@ public final class AsyncRenderService implements AutoCloseable {
 
     private boolean shouldDeliver(final WorkItem item) {
         synchronized (monitor) {
+            final long sequence = item.request.sequence();
             return !closed && !item.cancelled
-                    && (item.export || item.request.sequence() == latestInteractiveSequence);
+                    && (item.export || sequence == latestInteractiveSequence
+                            || item.isPreview() && sequence > cancelledSequence);
         }
     }
 
     /** Cancels only interactive work; an accepted export remains durable. */
     public void cancel() {
         synchronized (monitor) {
-            latestInteractiveSequence = -1;
+            cancelledSequence = nextSequence;
+            cancelInteractive(false);
+        }
+    }
+
+    /**
+     * Cancels interactive full renders, also one whose result waits for delivery:
+     * once the user has changed something, it shows and measures a state that is
+     * gone. Previews go on; they only show, and a newer one follows.
+     */
+    public void cancelFullRender() {
+        synchronized (monitor) {
+            cancelInteractive(true);
+        }
+    }
+
+    private void cancelInteractive(final boolean keepPreviews) {
+        latestInteractiveSequence = -1;
+        if (pendingInteractive != null && !(keepPreviews && pendingInteractive.isPreview())) {
             cancel(pendingInteractive);
             pendingInteractive = null;
-            if (active != null && !active.export) {
-                cancel(active);
-                worker.interrupt();
-            }
+        }
+        if (active != null && !active.export && !(keepPreviews && active.isPreview())) {
+            cancel(active);
+            worker.interrupt();
         }
     }
 
