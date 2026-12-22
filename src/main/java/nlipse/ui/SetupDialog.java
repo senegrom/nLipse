@@ -246,7 +246,7 @@ public final class SetupDialog extends JDialog {
 
     private void updateCurvePresentation(final CurveType selected, final double parameter) {
         final boolean enabled = selected.usesParameter();
-        curveDescription.setText(selected.htmlDescription(360, parameter));
+        curveDescription.setText(selected.htmlDescription(467, parameter));
         curveType.setToolTipText(selected.description());
         familyParameterLabel.setText(enabled ? selected.parameterLabel() + ":" : "Parameter:");
         familyParameter.setEnabled(enabled);

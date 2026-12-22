@@ -237,14 +237,16 @@ public enum CurveType {
         return Double.toString(normalized);
     }
 
+    /** The family's description for a Swing label, wrapped to exactly the given width. */
     public String htmlDescription(final int widthPixels, final double parameter) {
         if (widthPixels < 1) {
             throw new IllegalArgumentException("Description width must be positive");
         }
         final StringBuilder html = new StringBuilder(384)
+                // No unit: Swing's HTML takes a "px" for 1.3 of its own pixels
                 .append("<html><div style='width:")
                 .append(widthPixels)
-                .append("px'><b>")
+                .append("'><b>")
                 .append(escapeHtml(formula))
                 .append("</b><br>")
                 .append(escapeHtml(description))

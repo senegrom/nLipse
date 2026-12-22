@@ -37,7 +37,7 @@ jobs:
         run: >-
           xvfb-run -a mvn --batch-mode --no-transfer-progress
           -Djava.awt.headless=false
-          -Dtest=PlotSliderInteractionIT,PlotControllerInteractionIT,SetupDialogIT test
+          -Dtest=PlotSliderInteractionIT,PlotControllerInteractionIT,PlotWindowIT,SetupDialogIT test
 
       - name: Build benchmark harness
         run: mvn --batch-mode --no-transfer-progress -f benchmarks/pom.xml package

@@ -1,6 +1,7 @@
 package nlipse.ui;
 
 import java.awt.BorderLayout;
+import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Frame;
@@ -11,6 +12,7 @@ import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
@@ -85,9 +87,7 @@ public final class PlotWindow extends JFrame {
         renderInfo.addPropertyChangeListener("text",
                 event -> renderInfo.setToolTipText((String) event.getNewValue()));
 
-        final JPanel typePanel = new JPanel();
-        typePanel.setLayout(new BoxLayout(typePanel, BoxLayout.Y_AXIS));
-        typePanel.setBorder(BorderFactory.createTitledBorder("Curve family"));
+        final JPanel typePanel = new TitledColumn("Curve family");
         final JPanel typeRow = rowPanel();
         typeRow.add(curveType);
         typePanel.add(typeRow);
@@ -100,13 +100,11 @@ public final class PlotWindow extends JFrame {
         side.add(typePanel);
         side.add(Box.createVerticalStrut(6));
 
-        final JPanel distancePanel = new JPanel();
-        distancePanel.setLayout(new BoxLayout(distancePanel, BoxLayout.Y_AXIS));
-        distancePanel.setBorder(BorderFactory.createTitledBorder("Field levels"));
+        final JPanel distancePanel = new TitledColumn("Field levels");
         distancePanel.add(distanceMinLabel);
-        distancePanel.add(distanceMin);
+        distancePanel.add(leftAligned(distanceMin));
         distancePanel.add(distanceMaxLabel);
-        distancePanel.add(distanceMax);
+        distancePanel.add(leftAligned(distanceMax));
         final JPanel countRow = rowPanel();
         countRow.add(new JLabel("Count:"));
         countRow.add(curveCount);
@@ -119,9 +117,7 @@ public final class PlotWindow extends JFrame {
         side.add(distancePanel);
         side.add(Box.createVerticalStrut(8));
 
-        final JPanel options = new JPanel();
-        options.setLayout(new BoxLayout(options, BoxLayout.Y_AXIS));
-        options.setBorder(BorderFactory.createTitledBorder("Display"));
+        final JPanel options = new TitledColumn("Display");
         options.add(showBackground);
         options.add(showExtrema);
         options.add(antiAlias);
@@ -129,9 +125,7 @@ public final class PlotWindow extends JFrame {
         side.add(options);
         side.add(Box.createVerticalStrut(8));
 
-        final JPanel session = new JPanel();
-        session.setLayout(new BoxLayout(session, BoxLayout.Y_AXIS));
-        session.setBorder(BorderFactory.createTitledBorder("Session"));
+        final JPanel session = new TitledColumn("Session");
         final JPanel setupRow = rowPanel();
         setupRow.add(saveSetup);
         setupRow.add(loadSetup);
@@ -143,7 +137,7 @@ public final class PlotWindow extends JFrame {
         side.add(session);
         side.add(Box.createVerticalStrut(8));
 
-        final JPanel cursorPanel = new JPanel(new BorderLayout());
+        final JPanel cursorPanel = leftAligned(new JPanel(new BorderLayout()));
         cursorPanel.setBorder(BorderFactory.createTitledBorder("Cursor"));
         cursorPanel.add(cursorInfo, BorderLayout.CENTER);
         side.add(cursorPanel);
@@ -152,7 +146,7 @@ public final class PlotWindow extends JFrame {
         focusTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         focusTable.setRowHeight(22);
         focusTable.setDefaultEditor(Object.class, new FiniteNumberCellEditor());
-        final JPanel focusPanel = new JPanel(new BorderLayout(5, 5));
+        final JPanel focusPanel = leftAligned(new JPanel(new BorderLayout(5, 5)));
         focusPanel.setBorder(BorderFactory.createTitledBorder("Focus points"));
         final JScrollPane tableScroll = new JScrollPane(focusTable);
         tableScroll.setPreferredSize(new Dimension(275, 210));
@@ -164,9 +158,7 @@ public final class PlotWindow extends JFrame {
         side.add(focusPanel);
         side.add(Box.createVerticalStrut(8));
 
-        final JPanel controls = new JPanel();
-        controls.setLayout(new BoxLayout(controls, BoxLayout.Y_AXIS));
-        controls.setBorder(BorderFactory.createTitledBorder("Controls"));
+        final JPanel controls = new TitledColumn("Controls");
         controls.add(new JLabel("Left-click/drag: add or move focus"));
         controls.add(new JLabel("Right-click: remove focus"));
         controls.add(new JLabel("Middle-drag: pan"));
@@ -183,11 +175,39 @@ public final class PlotWindow extends JFrame {
         scroll.setBorder(null);
         scroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         scroll.setPreferredSize(new Dimension(405, 0));
+        // Without this a wheel notch moves the panel by 3 pixels
+        scroll.getVerticalScrollBar().setUnitIncrement(16);
         return scroll;
     }
 
     private static JPanel rowPanel() {
-        return new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 2));
+        return leftAligned(new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 2)));
+    }
+
+    /**
+     * A vertical box lines up its rows by their alignment. Panels and sliders are
+     * centred by default, labels start on the left: mixed in one column, the
+     * labels were pushed to the right and cut off there.
+     */
+    private static <T extends JComponent> T leftAligned(final T component) {
+        component.setAlignmentX(Component.LEFT_ALIGNMENT);
+        return component;
+    }
+
+    /** A titled box as wide as the side panel, its rows left-aligned below each other. */
+    private static final class TitledColumn extends JPanel {
+        private static final long serialVersionUID = 1L;
+
+        TitledColumn(final String title) {
+            setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
+            setBorder(BorderFactory.createTitledBorder(title));
+            leftAligned(this);
+        }
+
+        @Override
+        public Dimension getMaximumSize() {
+            return new Dimension(Integer.MAX_VALUE, getPreferredSize().height);
+        }
     }
 
     /**
@@ -199,6 +219,8 @@ public final class PlotWindow extends JFrame {
     static final class SidePanel extends JPanel {
         private static final long serialVersionUID = 1L;
         private static final int PANEL_WIDTH = 390;
+        /** What the panel's, the box's and the label's own borders leave for the family's description. */
+        static final int TEXT_WIDTH = PANEL_WIDTH - 50;
 
         @Override
         public Dimension getPreferredSize() {
@@ -223,7 +245,7 @@ public final class PlotWindow extends JFrame {
 
     void setCurvePresentation(final CurveType type, final double parameter) {
         final boolean enabled = type.usesParameter();
-        curveDescription.setText(type.htmlDescription(345, parameter));
+        curveDescription.setText(type.htmlDescription(SidePanel.TEXT_WIDTH, parameter));
         curveType.setToolTipText(type.description());
         familyParameterLabel.setText(enabled ? type.parameterLabel() + ":" : "Parameter:");
         familyParameter.setEnabled(enabled);
