@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class CurveTypeTest {
@@ -24,6 +25,20 @@ class CurveTypeTest {
                 assertTrue(html.contains(type.formatParameter(type.defaultParameter())));
             }
             assertTrue(CurveType.validNames().contains(type.name()));
+        }
+    }
+
+    /** Beside these foci the field grows without bound: every source or sink, and a distance in the denominator. */
+    @Test
+    void onlyPotentialsAndCassiniDenominatorsHavePoles() {
+        final List<Focus> positive = List.of(new Focus(0, 0, 1), new Focus(1, 0, 2));
+        final List<Focus> mixed = List.of(new Focus(0, 0, 1), new Focus(1, 0, -1));
+        final List<Focus> disabled = List.of(new Focus(0, 0, 0));
+        for (final CurveType type : CurveType.values()) {
+            assertEquals(type == CurveType.POTENTIAL, type.hasPole(positive), type.name());
+            assertEquals(type == CurveType.POTENTIAL || type == CurveType.CASSIN,
+                    type.hasPole(mixed), type.name());
+            assertFalse(type.hasPole(disabled), type.name());
         }
     }
 

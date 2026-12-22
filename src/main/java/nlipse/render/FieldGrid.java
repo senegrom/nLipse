@@ -1,6 +1,7 @@
 package nlipse.render;
 
 import java.lang.ref.WeakReference;
+import java.util.Arrays;
 import java.util.Optional;
 import nlipse.geometry.Point2;
 import nlipse.math.DistanceField;
@@ -9,6 +10,8 @@ import nlipse.math.DistanceField;
 final class FieldGrid {
     private static final long PARALLEL_SAMPLE_THRESHOLD = 128L * 1024;
     private static final int ROWS_PER_TASK = 16;
+    /** Samples per direction that the display range beside poles is taken from. */
+    private static final int DISPLAY_SAMPLES = 128;
 
     private final int pixelWidth;
     private final int pixelHeight;
@@ -295,6 +298,41 @@ final class FieldGrid {
 
     Optional<FieldExtrema> getExtrema() {
         return extrema;
+    }
+
+    /**
+     * The extrema of a field with poles. The one sample nearest to a pole decides
+     * its maximum or minimum, often hundreds of times the values in the rest of
+     * the view. The display range is the middle 98% of the samples instead,
+     * widened by its own width on either side and kept within the extrema.
+     */
+    Optional<FieldExtrema> getExtremaBesidePoles() {
+        return extrema.map(found -> {
+            final int columnStep = Math.ceilDiv(columns, DISPLAY_SAMPLES);
+            final int rowStep = Math.ceilDiv(rows, DISPLAY_SAMPLES);
+            final double[] sample = new double[
+                    Math.ceilDiv(columns, columnStep) * Math.ceilDiv(rows, rowStep)];
+            int count = 0;
+            for (int row = 0; row < rows; row += rowStep) {
+                for (int column = 0; column < columns; column += columnStep) {
+                    final double value = getValue(column, row);
+                    if (Double.isFinite(value)) {
+                        sample[count++] = value;
+                    }
+                }
+            }
+            if (count == 0) {
+                return found;
+            }
+            Arrays.sort(sample, 0, count);
+            final double low = sample[count / 100];
+            final double high = sample[count - 1 - count / 100];
+            final double width = high - low;
+            return width > 0 ? new FieldExtrema(found.minimum(), found.maximum(),
+                    found.minimumPoint(), found.maximumPoint(),
+                    Math.max(found.minimum(), low - width),
+                    Math.min(found.maximum(), high + width)) : found;
+        });
     }
 
     /** Returns a cached finite value for an exact pixel, or NaN when unavailable. */

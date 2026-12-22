@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import nlipse.math.DistanceField;
 import nlipse.math.DistanceFields;
@@ -111,9 +112,11 @@ public final class PlotRenderer implements RenderEngine {
             cachedLayer = null;
             cacheableArtifacts = !exactBudget.exhausted();
         }
+        final Optional<FieldExtrema> extrema = snapshot.curveType().hasPole(snapshot.foci())
+                ? grid.getExtremaBesidePoles() : grid.getExtrema();
         final RenderPackage completed = new RenderPackage(snapshot,
                 request.width(), request.height(), request.quality(), levels,
-                levelColors(levels.length), grid.getExtrema(), contours);
+                levelColors(levels.length), extrema, contours);
         final BufferedImage staticLayer = cachedLayer != null
                 ? cachedLayer : getStaticLayer(request, grid, completed,
                         cacheableArtifacts, token);
@@ -127,11 +130,11 @@ public final class PlotRenderer implements RenderEngine {
                             : RenderingHints.VALUE_ANTIALIAS_OFF);
             drawFoci(graphics, request);
             if (snapshot.showExtrema()) {
-                completed.extrema().ifPresent(extrema -> {
+                extrema.ifPresent(found -> {
                     drawMarker(graphics, snapshot.viewport(), request.width(), request.height(),
-                            extrema.minimumPoint().x(), extrema.minimumPoint().y(), MIN_COLOR, 7);
+                            found.minimumPoint().x(), found.minimumPoint().y(), MIN_COLOR, 7);
                     drawMarker(graphics, snapshot.viewport(), request.width(), request.height(),
-                            extrema.maximumPoint().x(), extrema.maximumPoint().y(), MAX_COLOR, 7);
+                            found.maximumPoint().x(), found.maximumPoint().y(), MAX_COLOR, 7);
                 });
             }
             if (snapshot.showLegend() && completed.levelCount() > 0) {
@@ -145,8 +148,8 @@ public final class PlotRenderer implements RenderEngine {
         }
 
         token.throwIfCancelled();
-        return new RenderResult(image, request.sequence(), request.quality(), completed.extrema(),
-                System.nanoTime() - started, !cacheableArtifacts, java.util.Optional.of(completed));
+        return new RenderResult(image, request.sequence(), request.quality(), extrema,
+                System.nanoTime() - started, !cacheableArtifacts, Optional.of(completed));
     }
 
     /** Ill-conditioned samples normally form a curve, so a per-pass allowance that
@@ -313,7 +316,7 @@ public final class PlotRenderer implements RenderEngine {
                     snapshot.antiAlias() ? RenderingHints.VALUE_ANTIALIAS_ON
                             : RenderingHints.VALUE_ANTIALIAS_OFF);
             if (snapshot.showBackground()) {
-                drawBackground(image, graphics, grid, token);
+                drawBackground(image, graphics, grid, completed.extrema(), token);
             }
             drawAxes(graphics, snapshot.viewport(), request.width(), request.height());
             drawContours(graphics, request, completed, token);
@@ -417,19 +420,20 @@ public final class PlotRenderer implements RenderEngine {
     }
 
     private static void drawBackground(final BufferedImage image, final Graphics2D graphics,
-            final FieldGrid grid, final CancellationToken token) {
-        if (grid.getExtrema().isEmpty()) {
+            final FieldGrid grid, final Optional<FieldExtrema> extrema, final CancellationToken token) {
+        if (extrema.isEmpty()) {
             graphics.setColor(Color.WHITE);
             graphics.fillRect(0, 0, image.getWidth(), image.getHeight());
             return;
         }
+        final FieldExtrema range = extrema.orElseThrow();
         if (grid.getColumns() == image.getWidth() && grid.getRows() == image.getHeight()) {
             final int[] pixels = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
-            fillBackgroundPixels(pixels, grid, token);
+            fillBackgroundPixels(pixels, grid, range, token);
             return;
         }
         final int[] sampledPixels = new int[grid.getColumns() * grid.getRows()];
-        fillBackgroundPixels(sampledPixels, grid, token);
+        fillBackgroundPixels(sampledPixels, grid, range, token);
         final int[] targetPixels = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
         fillInterpolatedBackground(targetPixels, image.getWidth(), image.getHeight(),
                 sampledPixels, grid, token);
@@ -497,8 +501,7 @@ public final class PlotRenderer implements RenderEngine {
     }
 
     private static void fillBackgroundPixels(final int[] pixels, final FieldGrid grid,
-            final CancellationToken token) {
-        final FieldExtrema extrema = grid.getExtrema().orElse(null);
+            final FieldExtrema range, final CancellationToken token) {
         for (int row = 0; row < grid.getRows(); row++) {
             if ((row & 15) == 0) {
                 token.throwIfCancelled();
@@ -507,11 +510,12 @@ public final class PlotRenderer implements RenderEngine {
             for (int column = 0; column < grid.getColumns(); column++) {
                 final double value = grid.getValue(column, row);
                 final int paletteIndex;
-                if (extrema != null && extrema.maximum() > extrema.minimum()
+                if (range.displayMaximum() > range.displayMinimum()
                         && Double.isFinite(value)) {
                     paletteIndex = Math.clamp(
                             (int) Math.round(ScalarRanges.fraction(value,
-                                    extrema.minimum(), extrema.maximum()) * (PALETTE_SIZE - 1)),
+                                    range.displayMinimum(), range.displayMaximum())
+                                    * (PALETTE_SIZE - 1)),
                             0, PALETTE_SIZE - 1);
                 } else {
                     paletteIndex = 0;

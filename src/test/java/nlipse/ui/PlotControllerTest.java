@@ -196,6 +196,24 @@ class PlotControllerTest {
         assertEquals(new PlotController.LevelRequest(12, 18, true), request);
     }
 
+    /** Beside a pole a fit takes the display range, not 5% to 95% of the way to one extreme sample. */
+    @Test
+    void aFitSpansTheDisplayRangeAndAClampAllowsLevelsBesideAPole() {
+        final FieldExtrema pole = new FieldExtrema(0, 500, new Point2(0, 0), new Point2(1, 1), 0, 10);
+
+        final PlotController.RangeResolution fit = PlotController.resolveRange(
+                0, 45, 14.5, 45, 14.5, 45, PlotController.RangeAdjustment.AUTO_FIT, Optional.of(pole), true);
+        assertEquals(0.5, fit.levelMin());
+        assertEquals(9.5, fit.levelMax());
+        assertEquals(10, fit.fullMax(), "the sliders span the display range too");
+
+        final PlotController.RangeResolution chosen = PlotController.resolveRange(
+                0, 10, 40, 400, 40, 400, PlotController.RangeAdjustment.CLAMP, Optional.of(pole), true);
+        assertEquals(40, chosen.levelMin());
+        assertEquals(400, chosen.levelMax());
+        assertTrue(chosen.requestMet());
+    }
+
     @Test
     void anExplicitFitBecomesTheRequest() {
         final PlotController.RangeResolution fit = PlotController.resolveRange(

@@ -34,6 +34,28 @@ class PlotRendererTest {
         assertEquals(120, secondResult.image().getWidth());
     }
 
+    /** Shaded up to its maximum beside a focus, 99% of a potential had the three lightest of 256 shades. */
+    @Test
+    void aPotentialIsShadedAcrossTheView() {
+        final PlotSnapshot potential = new PlotSnapshot(CurveType.POTENTIAL,
+                CurveType.POTENTIAL.defaultParameter(),
+                List.of(new Focus(2, 0, 1), new Focus(0, 1, 1), new Focus(-1, -1.5, 1)),
+                2, 3, 1, new Viewport(-3, 3, -3, 3), true, false, false, false, false, -1);
+        for (final RenderQuality quality : RenderQuality.values()) {
+            final RenderResult result = new PlotRenderer().render(
+                    new RenderRequest(potential, 300, 300, quality), CancellationToken.NONE);
+            int shaded = 0;
+            for (int y = 0; y < 300; y++) {
+                for (int x = 0; x < 300; x++) {
+                    if ((result.image().getRGB(x, y) >> 16 & 0xFF) < 245) {
+                        shaded++;
+                    }
+                }
+            }
+            assertTrue(shaded > 300 * 300 / 2, quality + ": only " + shaded + " pixels are shaded");
+        }
+    }
+
     @Test
     void selectionOnlyChangeReusesMarkerFreeLayer() {
         final PlotRenderer renderer = new PlotRenderer();

@@ -13,7 +13,7 @@ For a point `(x, y)`, let `dᵢ` be its Euclidean distance from focus `i`, `wᵢ
 - **Farthest-focus envelope:** `max zᵢ`.
 - **Quadratic n-Ellipse:** `√Σzᵢ²`, the root-sum-square or L2 aggregate.
 - **Weighted-distance range:** `max zᵢ − min zᵢ`, measuring the span of active focal distances.
-- **Inverse-distance potential:** `Σ wᵢ/dᵢ`, with signed source and sink weights and genuine singularities at active foci.
+- **Inverse-distance potential:** `Σ wᵢ/dᵢ`, with signed source and sink weights and genuine singularities at active foci. Shading, "Fit levels" and the sliders leave out the few extreme samples right beside such a pole (also those of a Cassini product with a negative weight); higher levels can be set in the setup dialog.
 - **Generalised power mean:** `(mean zᵢᵖ)¹⁄ᵖ`. The parameter `p` may be any real `double`, including `0`, `+∞`, and `−∞`; `p=0` is the geometric mean, `p=1` the arithmetic mean, `p=2` the RMS distance, and `p=±∞` uses the exact envelope implementations.
 - **Median weighted distance:** `median zᵢ`, with an overflow-safe average of the two central values for an even number of active foci.
 - **Smooth nearest envelope:** `−τ ln(mean exp(−zᵢ/τ))` for finite `τ > 0`.

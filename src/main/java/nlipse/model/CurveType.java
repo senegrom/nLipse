@@ -1,6 +1,7 @@
 package nlipse.model;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.stream.Collectors;
 
@@ -137,6 +138,18 @@ public enum CurveType {
         this.parameterLabel = parameterLabel;
         this.defaultParameter = defaultParameter;
         this.parameterDescription = parameterDescription;
+    }
+
+    /**
+     * Whether the field grows without bound beside one of these foci. Its sampled
+     * extrema then say how close a sample came to a focus, not what the view shows.
+     */
+    public boolean hasPole(final List<Focus> foci) {
+        return switch (this) {
+            case POTENTIAL -> foci.stream().anyMatch(focus -> focus.weight() != 0);
+            case CASSIN -> foci.stream().anyMatch(focus -> focus.weight() < 0);
+            default -> false;
+        };
     }
 
     public boolean defaultLogSpacing() {

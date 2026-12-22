@@ -35,6 +35,40 @@ class FieldGridTest {
         assertEquals(7, extrema.maximum(), EPSILON);
     }
 
+    /** The sample nearest to a pole sets the maximum; the range to show must not follow it. */
+    @Test
+    void polesDoNotStretchTheDisplayRange() {
+        final Viewport viewport = new Viewport(-3, 3, -3, 3);
+        final FieldExtrema source = FieldGrid.sample((x, y) -> 1 / Math.hypot(x - 1, y),
+                viewport, 400, 400, 1, CancellationToken.NONE).getExtremaBesidePoles().orElseThrow();
+        assertTrue(source.maximum() > 100, "no sample near the pole: " + source);
+        assertEquals(source.minimum(), source.displayMinimum());
+        assertTrue(source.displayMaximum() > 1 && source.displayMaximum() < 20, source.toString());
+
+        final FieldExtrema pair = FieldGrid.sample(
+                (x, y) -> 1 / Math.hypot(x - 1, y) - 1 / Math.hypot(x + 1, y),
+                viewport, 400, 400, 1, CancellationToken.NONE).getExtremaBesidePoles().orElseThrow();
+        assertTrue(pair.minimum() < -100 && pair.maximum() > 100, pair.toString());
+        assertTrue(pair.displayMinimum() < -1 && pair.displayMinimum() > -20, pair.toString());
+        assertTrue(pair.displayMaximum() > 1 && pair.displayMaximum() < 20, pair.toString());
+    }
+
+    /** With the pole out of view nothing sticks out, and the whole range is shown; likewise on a tiny grid. */
+    @Test
+    void theDisplayRangeIsTheExtremaWhereNothingSticksOut() {
+        final FieldExtrema away = FieldGrid.sample((x, y) -> 1 / Math.hypot(x - 9, y),
+                new Viewport(-3, 3, -3, 3), 400, 400, 1, CancellationToken.NONE)
+                .getExtremaBesidePoles().orElseThrow();
+        assertEquals(away.minimum(), away.displayMinimum());
+        assertEquals(away.maximum(), away.displayMaximum());
+
+        final FieldExtrema tiny = FieldGrid.sample((x, y) -> 1 / Math.hypot(x, y),
+                new Viewport(-1, 1, -1, 1), 2, 2, 1, CancellationToken.NONE)
+                .getExtremaBesidePoles().orElseThrow();
+        assertEquals(tiny.minimum(), tiny.displayMinimum());
+        assertEquals(tiny.maximum(), tiny.displayMaximum());
+    }
+
     @Test
     void fieldWithoutFiniteSamplesHasNoExtrema() {
         final FieldGrid grid = FieldGrid.sample((x, y) -> x < 0

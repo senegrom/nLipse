@@ -71,7 +71,8 @@ public final class PlotController implements AutoCloseable {
             double levelMin,
             double levelMax,
             boolean rangeChanged,
-            boolean adjustmentDeferred) {
+            boolean adjustmentDeferred,
+            boolean requestMet) {
     }
 
     /**
@@ -91,12 +92,11 @@ public final class PlotController implements AutoCloseable {
          * on screen stays the request, so it returns when the view returns.
          */
         LevelRequest after(final RangeAdjustment adjustment, final RangeResolution resolution) {
-            final boolean meets = minimum <= resolution.fullMax() && maximum >= resolution.fullMin();
             if (adjustment == RangeAdjustment.AUTO_FIT
-                    || adjustment == RangeAdjustment.CLAMP && !meets && !met) {
+                    || adjustment == RangeAdjustment.CLAMP && !resolution.requestMet() && !met) {
                 return new LevelRequest(resolution.levelMin(), resolution.levelMax(), true);
             }
-            return new LevelRequest(minimum, maximum, met || meets);
+            return new LevelRequest(minimum, maximum, met || resolution.requestMet());
         }
     }
 
@@ -146,6 +146,11 @@ public final class PlotController implements AutoCloseable {
         sampledMin = fullMin;
         sampledMax = fullMax;
         rememberRequestedRange();
+        // A clamp keeps levels that meet the field anywhere, and beside a pole the
+        // stock levels always do. Nobody chose those, so fit them instead.
+        if (stockLevels() && model.getCurveType().hasPole(model.getFociCopy())) {
+            pendingRangeAdjustment = RangeAdjustment.AUTO_FIT;
+        }
         refreshCursorField();
 
         previewTimer = new Timer(40, event -> submit(RenderQuality.PREVIEW));
@@ -1051,7 +1056,9 @@ public final class PlotController implements AutoCloseable {
      * display from the range the user last asked for, {@code [requestedMin,
      * requestedMax]}, not from the previous display: clamping to the visible
      * field while zoomed in must not permanently narrow the levels once the
-     * view zooms back out.
+     * view zooms back out. Fits and the sliders span the field's display range;
+     * a clamp allows every sampled value, so that levels chosen beside a pole
+     * stay.
      */
     static RangeResolution resolveRange(final double previousFullMin,
             final double previousFullMax, final double oldMin, final double oldMax,
@@ -1060,15 +1067,16 @@ public final class PlotController implements AutoCloseable {
             final boolean trustedExtrema) {
         if (!trustedExtrema) {
             return new RangeResolution(previousFullMin, previousFullMax, oldMin, oldMax,
-                    false, adjustment != RangeAdjustment.NONE);
+                    false, adjustment != RangeAdjustment.NONE, false);
         }
         if (extrema.isEmpty()) {
             return new RangeResolution(previousFullMin, previousFullMax, oldMin, oldMax,
-                    false, false);
+                    false, false, false);
         }
 
-        double resolvedFullMin = extrema.orElseThrow().minimum();
-        double resolvedFullMax = extrema.orElseThrow().maximum();
+        final FieldExtrema sampled = extrema.orElseThrow();
+        double resolvedFullMin = sampled.displayMinimum();
+        double resolvedFullMax = sampled.displayMaximum();
         if (resolvedFullMax <= resolvedFullMin) {
             final double centre = resolvedFullMin;
             final double padding = Math.max(1, Math.abs(centre) * 0.05);
@@ -1085,16 +1093,19 @@ public final class PlotController implements AutoCloseable {
             }
         }
 
+        final double lowest = Math.min(resolvedFullMin, sampled.minimum());
+        final double highest = Math.max(resolvedFullMax, sampled.maximum());
+        final boolean requestMet = requestedMin <= highest && requestedMax >= lowest
+                && requestedMin <= requestedMax;
         double newMin = oldMin;
         double newMax = oldMax;
         if (adjustment != RangeAdjustment.NONE) {
-            if (adjustment == RangeAdjustment.AUTO_FIT || requestedMax < resolvedFullMin
-                    || requestedMin > resolvedFullMax || requestedMin > requestedMax) {
+            if (adjustment == RangeAdjustment.AUTO_FIT || !requestMet) {
                 newMin = ScalarRanges.interpolate(resolvedFullMin, resolvedFullMax, 0.05);
                 newMax = ScalarRanges.interpolate(resolvedFullMin, resolvedFullMax, 0.95);
             } else {
-                newMin = Math.max(resolvedFullMin, requestedMin);
-                newMax = Math.min(resolvedFullMax, requestedMax);
+                newMin = Math.max(lowest, requestedMin);
+                newMax = Math.min(highest, requestedMax);
                 if (newMin > newMax) {
                     newMin = ScalarRanges.interpolate(resolvedFullMin, resolvedFullMax, 0.05);
                     newMax = ScalarRanges.interpolate(resolvedFullMin, resolvedFullMax, 0.95);
@@ -1105,7 +1116,7 @@ public final class PlotController implements AutoCloseable {
         // representable change can alter a contour and must be retained.
         final boolean changed = oldMin != newMin || oldMax != newMax;
         return new RangeResolution(resolvedFullMin, resolvedFullMax, newMin, newMax,
-                changed, false);
+                changed, false, requestMet);
     }
 
     static boolean trustsRangeExtrema(final RenderQuality quality,
@@ -1134,6 +1145,12 @@ public final class PlotController implements AutoCloseable {
         sampledRangeApproximate = true;
         pendingRangeAdjustment = RangeAdjustment.NONE;
         rememberRequestedRange();
+    }
+
+    private boolean stockLevels() {
+        final PlotConfig stock = PlotConfig.defaults();
+        return model.getDistanceMin() == stock.distanceMin()
+                && model.getDistanceMax() == stock.distanceMax();
     }
 
     /** The model's levels, set at the start or by a load, become the range later clamps start from. */
