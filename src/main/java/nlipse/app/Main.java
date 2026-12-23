@@ -51,7 +51,8 @@ public final class Main {
             } catch (final ReflectiveOperationException | javax.swing.UnsupportedLookAndFeelException ignored) {
                 // The cross-platform look and feel remains available.
             }
-            final PlotConfig config = SetupDialog.showDialog(null, initialConfig());
+            final PlotConfig offered = initialConfig();
+            final PlotConfig config = SetupDialog.showDialog(null, offered);
             if (config == null) {
                 return;
             }
@@ -59,7 +60,8 @@ public final class Main {
             final PlotWindow window = new PlotWindow(model.snapshot(), VERSION);
             final PlotRenderer renderer = new PlotRenderer();
             final AsyncRenderService renderService = new AsyncRenderService(renderer);
-            new PlotController(model, window, renderer, renderService);
+            new PlotController(model, window, renderer, renderService,
+                    !config.hasLevelsLeftOverFrom(offered));
             window.setVisible(true);
         });
     }

@@ -45,6 +45,16 @@ public record PlotConfig(
         foci = List.copyOf(foci);
     }
 
+    /**
+     * Whether the levels are only left over from another setup: they are the same as there,
+     * but the field or the view is not.
+     */
+    public boolean hasLevelsLeftOverFrom(final PlotConfig other) {
+        return distanceMin == other.distanceMin && distanceMax == other.distanceMax
+                && !(curveType == other.curveType && familyParameter == other.familyParameter
+                        && foci.equals(other.foci) && viewport.equals(other.viewport));
+    }
+
     public static PlotConfig defaults() {
         return new PlotConfig(
                 CurveType.LIPSE,

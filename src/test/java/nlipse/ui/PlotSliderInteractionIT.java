@@ -92,13 +92,13 @@ class PlotSliderInteractionIT {
             // What a clamp to a zoomed-in field does: the display only
             model.setDistanceRange(2, 5);
             view.distanceMin.setValue(300);
-            assertEquals(3, controller.requestedMinimum());
-            assertEquals(6.789012345, controller.requestedMaximum());
+            assertEquals(3, controller.setup().distanceMin());
+            assertEquals(6.789012345, controller.setup().distanceMax());
 
             model.setDistanceRange(3.5, 4);
             view.distanceMax.setValue(450);
-            assertEquals(3, controller.requestedMinimum());
-            assertEquals(4.5, controller.requestedMaximum());
+            assertEquals(3, controller.setup().distanceMin());
+            assertEquals(4.5, controller.setup().distanceMax());
         });
     }
 
@@ -120,7 +120,7 @@ class PlotSliderInteractionIT {
             final PlotWindow view = new PlotWindow(model.snapshot(), "slider regression");
             final PlotRenderer renderer = new PlotRenderer();
             final PlotController controller = new PlotController(model, view, renderer,
-                    new AsyncRenderService(renderer));
+                    new AsyncRenderService(renderer), true);
             try {
                 // Isolate slider input from asynchronous, sample-derived domain changes.
                 controller.pinSliderDomain(0, 10);

@@ -82,24 +82,23 @@ public final class PlotController implements AutoCloseable {
      * The level range the user last asked for (slider, fit, load); the model
      * holds its display, clamped to the visible field.
      *
-     * @param met whether the range has overlapped a sampled field yet
+     * @param chosen whether the range was chosen for this plot or has been on screen in it
      */
-    record LevelRequest(double minimum, double maximum, boolean met) {
+    record LevelRequest(double minimum, double maximum, boolean chosen) {
         /**
          * The request after an exact full render. A fit is an explicit choice
          * and becomes the request. A clamp refits levels that miss the field
-         * altogether. If they have never met it, as can happen in a setup just
-         * opened, that fit is the only range the user has seen. It becomes the
-         * request too, or the next pan or zoom would jump to levels nobody chose
-         * in this view. A range that has been on screen stays the request, so it
-         * returns when the view returns.
+         * altogether. If nobody chose them for this plot, that fit is the only
+         * range the user has seen. It becomes the request too, or the next pan
+         * or zoom would jump to levels of another plot. Chosen ones stay the
+         * request, so they return when the view returns or reaches them at last.
          */
         LevelRequest after(final RangeAdjustment adjustment, final RangeResolution resolution) {
             if (adjustment == RangeAdjustment.AUTO_FIT
-                    || adjustment == RangeAdjustment.CLAMP && !resolution.requestMet() && !met) {
+                    || adjustment == RangeAdjustment.CLAMP && !resolution.requestMet() && !chosen) {
                 return new LevelRequest(resolution.levelMin(), resolution.levelMax(), true);
             }
-            return new LevelRequest(minimum, maximum, met || resolution.requestMet());
+            return new LevelRequest(minimum, maximum, chosen || resolution.requestMet());
         }
     }
 
@@ -176,8 +175,12 @@ public final class PlotController implements AutoCloseable {
     private int panStartY;
     private ViewRequest panStartView;
 
-    public PlotController(final PlotModel model, final PlotWindow view,
-            final PlotRenderer renderer, final AsyncRenderService renderService) {
+    /**
+     * @param levelsChosen whether the user chose the model's levels for this plot; if they are
+     *        only left over from another one, a fit replaces them for good where they miss it
+     */
+    public PlotController(final PlotModel model, final PlotWindow view, final PlotRenderer renderer,
+            final AsyncRenderService renderService, final boolean levelsChosen) {
         if (model == null || view == null || renderer == null || renderService == null) {
             throw new IllegalArgumentException("Model, view and render services are required");
         }
@@ -186,7 +189,7 @@ public final class PlotController implements AutoCloseable {
         this.renderer = renderer;
         this.renderService = renderService;
         cursorService = new AsyncCursorService();
-        startFromSetup();
+        startFromSetup(levelsChosen);
         refreshCursorField();
 
         previewTimer = new Timer(40, event -> submit(RenderQuality.PREVIEW));
@@ -550,13 +553,18 @@ public final class PlotController implements AutoCloseable {
     }
 
     /**
-     * The plot as it is saved. An untouched view is saved as it was configured, or it would
-     * grow with every window of another shape that the setup is opened in.
+     * The plot as it is saved: with what the user asked for, not what this view and this
+     * window make of it. Levels clamped to a zoomed view would be all that is left at the
+     * next start, and an untouched view would grow with every window of another shape. A
+     * fit that is still to come is asked for by the stock levels, which every start fits.
      */
     PlotSnapshot setup() {
         final PlotSnapshot shown = model.snapshot();
+        final PlotConfig stock = PlotConfig.defaults();
+        final boolean fitPending = pendingRangeAdjustment == RangeAdjustment.AUTO_FIT;
         return new PlotSnapshot(shown.curveType(), shown.familyParameter(), shown.foci(),
-                shown.distanceMin(), shown.distanceMax(), shown.curveCount(),
+                fitPending ? stock.distanceMin() : levelRequest.minimum(),
+                fitPending ? stock.distanceMax() : levelRequest.maximum(), shown.curveCount(),
                 viewRequest.isConfigured() ? viewRequest.viewport() : shown.viewport(),
                 shown.showBackground(), shown.showExtrema(), shown.antiAlias(),
                 shown.logSpacing(), shown.showLegend(), shown.selectedFocusIndex());
@@ -623,7 +631,7 @@ public final class PlotController implements AutoCloseable {
         suppressControls = false;
         refreshCursorField();
         syncTableFromModel();
-        startFromSetup();
+        startFromSetup(true);
         syncSlidersFromModel();
         requestFullRender();
     }
@@ -1268,9 +1276,9 @@ public final class PlotController implements AutoCloseable {
     }
 
     /** The view and the levels of the setup the model has just been given are what the user asks for. */
-    private void startFromSetup() {
+    private void startFromSetup(final boolean levelsChosen) {
         viewRequest = ViewRequest.configured(model.getViewport());
-        levelRequest = new LevelRequest(model.getDistanceMin(), model.getDistanceMax(), false);
+        levelRequest = new LevelRequest(model.getDistanceMin(), model.getDistanceMax(), levelsChosen);
         fullMin = Math.min(0, model.getDistanceMin());
         fullMax = initialFullMaximum(fullMin, model.getDistanceMax());
         sampledMin = Double.NaN;
@@ -1307,16 +1315,6 @@ public final class PlotController implements AutoCloseable {
         fullMin = minimum;
         fullMax = maximum;
         syncSlidersFromModel();
-    }
-
-    /** The lower level a later clamp starts from; for Swing tests, like {@link #pinSliderDomain}. */
-    double requestedMinimum() {
-        return levelRequest.minimum();
-    }
-
-    /** The upper level a later clamp starts from; for Swing tests, like {@link #pinSliderDomain}. */
-    double requestedMaximum() {
-        return levelRequest.maximum();
     }
 
     private void syncSlidersFromModel() {

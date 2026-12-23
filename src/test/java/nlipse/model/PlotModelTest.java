@@ -1,10 +1,13 @@
 package nlipse.model;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
+import nlipse.render.Viewport;
 import org.junit.jupiter.api.Test;
 
 class PlotModelTest {
@@ -72,6 +75,28 @@ class PlotModelTest {
                 Double.doubleToLongBits(model.getDistanceMin()));
         assertEquals(Double.doubleToLongBits(0.0),
                 Double.doubleToLongBits(model.getDistanceMax()));
+    }
+
+    /** The setup dialog offers the levels of the last session, which belong to its field and its view. */
+    @Test
+    void levelsAreLeftOverWhereOnlyTheFieldOrTheViewWasChanged() {
+        final PlotConfig last = PlotConfig.defaults();
+        assertFalse(last.hasLevelsLeftOverFrom(last), "opened as it was");
+        assertFalse(changed(last, last.foci(), 1, last.viewport()).hasLevelsLeftOverFrom(last), "typed");
+        final List<Focus> moved = List.of(new Focus(5, 5, 1));
+        assertFalse(changed(last, moved, 1, last.viewport()).hasLevelsLeftOverFrom(last), "typed for other foci");
+
+        final double minimum = last.distanceMin();
+        assertTrue(changed(last, moved, minimum, last.viewport()).hasLevelsLeftOverFrom(last), "other foci");
+        assertTrue(changed(last, last.foci(), minimum, new Viewport(0, 1, 0, 1)).hasLevelsLeftOverFrom(last),
+                "another view");
+    }
+
+    private static PlotConfig changed(final PlotConfig config, final List<Focus> foci,
+            final double distanceMin, final Viewport viewport) {
+        return new PlotConfig(config.curveType(), config.familyParameter(), foci, distanceMin,
+                config.distanceMax(), config.curveCount(), viewport, config.showBackground(),
+                config.showExtrema(), config.antiAlias(), config.logSpacing(), config.showLegend());
     }
 
     @Test

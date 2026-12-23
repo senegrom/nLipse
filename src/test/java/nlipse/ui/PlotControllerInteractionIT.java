@@ -1,6 +1,7 @@
 package nlipse.ui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.Frame;
@@ -20,6 +21,7 @@ import nlipse.model.Focus;
 import nlipse.model.PlotConfig;
 import nlipse.model.PlotConfigIO;
 import nlipse.model.PlotModel;
+import nlipse.model.PlotSnapshot;
 import nlipse.render.AsyncRenderService;
 import nlipse.render.PlotRenderer;
 import nlipse.render.RenderQuality;
@@ -45,7 +47,7 @@ class PlotControllerInteractionIT {
             final PlotWindow view = new PlotWindow(model.snapshot(), "drag regression");
             final PlotRenderer renderer = new PlotRenderer();
             final PlotController controller = new PlotController(model, view, renderer,
-                    new AsyncRenderService(renderer));
+                    new AsyncRenderService(renderer), true);
             try {
                 view.canvas.setSize(SIZE, SIZE);
                 final Viewport viewport = model.getViewport();
@@ -113,7 +115,7 @@ class PlotControllerInteractionIT {
      */
     @Test
     void aDragShowsLivePreviews() throws Exception {
-        withPlot(PlotConfig.defaults(), 30, (model, view, controller, fullRenders) -> {
+        withPlot(PlotConfig.defaults(), 30, true, (model, view, controller, fullRenders) -> {
             final AtomicInteger previews = new AtomicInteger();
             final int[] start = new int[2];
             SwingUtilities.invokeAndWait(() -> {
@@ -233,6 +235,83 @@ class PlotControllerInteractionIT {
             final List<Double> after = levels(model);
             assertEquals(8, after.get(0));
             assertTrue(after.get(1) > before.get(1) + 2, before + " became " + after);
+        });
+    }
+
+    /**
+     * A zoomed view shows part of the levels, and only that part was saved: the next start and
+     * a load knew nothing of the others.
+     */
+    @Test
+    void aSetupKeepsTheLevelsThatWereAskedFor(@TempDir final Path folder) throws Exception {
+        final PlotConfig stock = PlotConfig.defaults();
+        final PlotConfig wide = new PlotConfig(stock.curveType(), stock.familyParameter(), stock.foci(),
+                0, 100, stock.curveCount(), stock.viewport(), stock.showBackground(), stock.showExtrema(),
+                stock.antiAlias(), stock.logSpacing(), stock.showLegend());
+        withPlot(wide, (model, view, controller, fullRenders) -> {
+            assertTrue(levels(model).get(1) < 20, "not clamped: " + levels(model));
+            assertEquals(0, controller.setup().distanceMin());
+            assertEquals(100, controller.setup().distanceMax());
+
+            step(fullRenders, () -> view.distanceMin.setValue(300));
+            final double chosen = levels(model).get(0);
+            step(fullRenders, () -> wheel(view, 300, 300, -4));
+            final PlotSnapshot saved = model.snapshot();
+            final Path file = folder.resolve("zoomed.properties");
+            PlotConfigIO.save(file, controller.setup());
+            assertEquals(chosen, PlotConfigIO.load(file).distanceMin());
+            assertEquals(100, PlotConfigIO.load(file).distanceMax());
+
+            step(fullRenders, () -> view.resetView.doClick());
+            assertNotEquals(saved, model.snapshot());
+            final PlotConfig loaded = PlotConfigIO.load(file);
+            step(fullRenders, () -> controller.applySetup(loaded));
+            assertEquals(saved, model.snapshot(), "the plot is not the one that was saved");
+        });
+    }
+
+    /**
+     * Typed levels that the opening view has none of were replaced for good by the levels fitted
+     * instead. They were not saved, and zooming out never brought them.
+     */
+    @Test
+    void chosenLevelsComeWhenTheViewReachesThem() throws Exception {
+        final PlotConfig beyond = config(CurveType.LIPSE, 20, 40, 12, PlotConfig.defaults().viewport());
+        withPlot(beyond, (model, view, controller, fullRenders) -> {
+            assertTrue(levels(model).get(1) < 20, "not fitted: " + levels(model));
+            assertEquals(20, controller.setup().distanceMin());
+            assertEquals(40, controller.setup().distanceMax());
+            step(fullRenders, () -> wheel(view, 290, 330, 8));
+            assertEquals(List.of(20.0, 40.0), levels(model));
+        });
+        // Left over from another plot they stay away, or the contours in the middle would vanish
+        withPlot(beyond, 0, false, (model, view, controller, fullRenders) -> {
+            final List<Double> fitted = levels(model);
+            step(fullRenders, () -> wheel(view, 290, 330, 8));
+            assertEquals(fitted, levels(model));
+            assertEquals(fitted.get(0), controller.setup().distanceMin());
+
+            step(fullRenders, () -> controller.applySetup(beyond));
+            assertEquals(20, controller.setup().distanceMin(), "those of a setup from a file belong to it");
+        });
+    }
+
+    /** Closed before a family just picked had been fitted, the plot was saved with the old family's levels. */
+    @Test
+    void aFitStillToComeIsSavedAsTheStockLevels() throws Exception {
+        final PlotConfig stock = PlotConfig.defaults();
+        withPlot(stock, (model, view, controller, fullRenders) -> {
+            final PlotSnapshot[] hasty = new PlotSnapshot[1];
+            step(fullRenders, () -> {
+                view.curveType.setSelectedItem(CurveType.POTENTIAL);
+                hasty[0] = controller.setup();
+            });
+            assertEquals(CurveType.POTENTIAL, hasty[0].curveType());
+            assertEquals(stock.distanceMin(), hasty[0].distanceMin());
+            assertEquals(stock.distanceMax(), hasty[0].distanceMax());
+
+            final PlotSnapshot settled = controller.setup();
+            assertEquals(levels(model), List.of(settled.distanceMin(), settled.distanceMax()));
         });
     }
 
@@ -401,7 +480,7 @@ class PlotControllerInteractionIT {
             final PlotWindow view = new PlotWindow(model.snapshot(), "labels");
             final PlotRenderer renderer = new PlotRenderer();
             final PlotController controller = new PlotController(model, view, renderer,
-                    new AsyncRenderService(renderer));
+                    new AsyncRenderService(renderer), true);
             try {
                 assertTrue(view.distanceMinLabel.getText().contains("unavailable"), view.distanceMinLabel.getText());
                 assertTrue(view.distanceMaxLabel.getText().contains("unavailable"), view.distanceMaxLabel.getText());
@@ -488,11 +567,11 @@ class PlotControllerInteractionIT {
 
     /** Opens a real window on a configuration, waits for its first full render and runs the action. */
     private static void withPlot(final PlotConfig config, final PlotAction action) throws Exception {
-        withPlot(config, 0, action);
+        withPlot(config, 0, true, action);
     }
 
     private static void withPlot(final PlotConfig config, final long previewMillis,
-            final PlotAction action) throws Exception {
+            final boolean levelsChosen, final PlotAction action) throws Exception {
         final PlotModel model = new PlotModel(config);
         final PlotRenderer renderer = new PlotRenderer();
         final AtomicInteger fullRenders = new AtomicInteger();
@@ -514,7 +593,7 @@ class PlotControllerInteractionIT {
         final PlotController[] controller = new PlotController[1];
         SwingUtilities.invokeAndWait(() -> {
             view[0] = new PlotWindow(model.snapshot(), "level regression");
-            controller[0] = new PlotController(model, view[0], renderer, service);
+            controller[0] = new PlotController(model, view[0], renderer, service, levelsChosen);
             view[0].setExtendedState(Frame.NORMAL);
             view[0].setSize(1000, 700);
             view[0].setVisible(true);

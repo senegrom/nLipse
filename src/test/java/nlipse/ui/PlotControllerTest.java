@@ -177,12 +177,12 @@ class PlotControllerTest {
     }
 
     /**
-     * The stock levels 14.5..45 miss the stock view, so the first render fits
-     * them. The next pan or zoom that touched 14.5 went back to the request
-     * nobody had seen: one wheel notch out left contours in the corners only.
+     * Levels that nobody chose for this plot and that miss its field, such as those of the last
+     * session after the foci were changed in the setup dialog. Kept as the request, they would
+     * come back at the first zoom that touches them and leave contours in the corners only.
      */
     @Test
-    void levelsThatNeverMetTheFieldGiveWayToTheirFit() {
+    void levelsOfAnotherPlotGiveWayToTheirFit() {
         final FieldExtrema stock = new FieldExtrema(4, 14, new Point2(0, 0), new Point2(1, 1));
         final FieldExtrema zoomedOut = new FieldExtrema(4, 16, new Point2(0, 0), new Point2(1, 1));
         PlotController.LevelRequest request = new PlotController.LevelRequest(14.5, 45, false);
@@ -199,6 +199,16 @@ class PlotControllerTest {
         assertEquals(4.5, after.levelMin());
         assertEquals(13.5, after.levelMax());
         assertFalse(after.rangeChanged());
+    }
+
+    /** Typed levels that the opening view has none of are shown as soon as a view reaches them. */
+    @Test
+    void chosenLevelsWaitForAViewThatReachesThem() {
+        final PlotController.LevelRequest chosen = new PlotController.LevelRequest(22, 40, true);
+        final PlotController.RangeResolution missed = PlotController.resolveRange(
+                0, 40, 22, 40, 22, 40, PlotController.RangeAdjustment.CLAMP, false, Optional.of(EXTREMA), true);
+        assertLevels(10.5, 19.5, missed, "fitted meanwhile");
+        assertEquals(chosen, chosen.after(PlotController.RangeAdjustment.CLAMP, missed));
     }
 
     /** Levels that were on screen once survive a view that misses them altogether. */
