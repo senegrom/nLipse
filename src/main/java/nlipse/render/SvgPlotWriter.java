@@ -159,8 +159,7 @@ public final class SvgPlotWriter {
         final int height = completed.height();
         final int availableRows = Math.max(0,
                 (height - 16 - 2 * 7 + 2) / LEGEND_ROW_HEIGHT);
-        final int[] indices = PlotRenderer.legendLevelIndices(
-                completed.levelCount(), availableRows);
+        final int[] indices = PlotRenderer.legendLevels(completed, availableRows);
         if (indices.length == 0) {
             return;
         }

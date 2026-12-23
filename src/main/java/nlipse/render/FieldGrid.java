@@ -10,7 +10,7 @@ import nlipse.math.DistanceField;
 final class FieldGrid {
     private static final long PARALLEL_SAMPLE_THRESHOLD = 128L * 1024;
     private static final int ROWS_PER_TASK = 16;
-    /** Samples per direction that the display range beside poles is taken from. */
+    /** Samples per direction that a display range is taken from. */
     private static final int DISPLAY_SAMPLES = 128;
 
     private final int pixelWidth;
@@ -307,32 +307,50 @@ final class FieldGrid {
      * widened by its own width on either side and kept within the extrema.
      */
     Optional<FieldExtrema> getExtremaBesidePoles() {
+        final double[] middle = middleSamples(Double.NEGATIVE_INFINITY);
         return extrema.map(found -> {
-            final int columnStep = Math.ceilDiv(columns, DISPLAY_SAMPLES);
-            final int rowStep = Math.ceilDiv(rows, DISPLAY_SAMPLES);
-            final double[] sample = new double[
-                    Math.ceilDiv(columns, columnStep) * Math.ceilDiv(rows, rowStep)];
-            int count = 0;
-            for (int row = 0; row < rows; row += rowStep) {
-                for (int column = 0; column < columns; column += columnStep) {
-                    final double value = getValue(column, row);
-                    if (Double.isFinite(value)) {
-                        sample[count++] = value;
-                    }
-                }
-            }
-            if (count == 0) {
-                return found;
-            }
-            Arrays.sort(sample, 0, count);
-            final double low = sample[count / 100];
-            final double high = sample[count - 1 - count / 100];
-            final double width = high - low;
+            final double width = middle[1] - middle[0];
             return width > 0 ? new FieldExtrema(found.minimum(), found.maximum(),
                     found.minimumPoint(), found.maximumPoint(),
-                    Math.max(found.minimum(), low - width),
-                    Math.min(found.maximum(), high + width)) : found;
+                    Math.max(found.minimum(), middle[0] - width),
+                    Math.min(found.maximum(), middle[1] + width)) : found;
         });
+    }
+
+    /**
+     * The extrema for levels in a logarithmic spacing, or nothing where the field
+     * has no range of positive values. To a logarithm a zero is a pole as well: a
+     * sample on a focus of a Cassini product, or just off it, lies any number of
+     * decades below the rest of the view. The display range is the middle 98% of
+     * the positive samples.
+     */
+    Optional<FieldExtrema> getLogarithmicExtrema() {
+        final double[] middle = middleSamples(0);
+        return extrema.filter(found -> middle[0] < middle[1]).map(found -> new FieldExtrema(
+                found.minimum(), found.maximum(), found.minimumPoint(), found.maximumPoint(),
+                middle[0], middle[1]));
+    }
+
+    /** The bounds of the middle 98% of the finite samples above a limit, or NaN if there are none. */
+    private double[] middleSamples(final double limit) {
+        final int columnStep = Math.ceilDiv(columns, DISPLAY_SAMPLES);
+        final int rowStep = Math.ceilDiv(rows, DISPLAY_SAMPLES);
+        final double[] sample = new double[
+                Math.ceilDiv(columns, columnStep) * Math.ceilDiv(rows, rowStep)];
+        int count = 0;
+        for (int row = 0; row < rows; row += rowStep) {
+            for (int column = 0; column < columns; column += columnStep) {
+                final double value = getValue(column, row);
+                if (value > limit && value < Double.POSITIVE_INFINITY) {
+                    sample[count++] = value;
+                }
+            }
+        }
+        if (count == 0) {
+            return new double[] {Double.NaN, Double.NaN};
+        }
+        Arrays.sort(sample, 0, count);
+        return new double[] {sample[count / 100], sample[count - 1 - count / 100]};
     }
 
     /** Returns a cached finite value for an exact pixel, or NaN when unavailable. */

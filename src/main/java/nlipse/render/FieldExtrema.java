@@ -6,7 +6,7 @@ import nlipse.geometry.Point2;
 /**
  * Finite extrema and their sampled locations for a scalar field. The display
  * range is what shading, fitted levels and the level sliders span: the extrema
- * themselves, or less where a pole stretches them.
+ * themselves, or less where a pole or a logarithmic spacing stretches them.
  */
 public record FieldExtrema(
         double minimum,

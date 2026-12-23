@@ -56,6 +56,9 @@ public final class PlotController implements AutoCloseable {
     private static final double NUDGE_STEP = 0.1;
     private static final double NUDGE_FINE = 0.01;
     private static final double HIT_RADIUS = 11;
+    /** What a fit leaves out of the field's display range at either end, and what a clamp does at most. */
+    private static final double FIT_MARGIN = 0.05;
+    private static final double CLAMP_MARGIN = 0.02;
     /** How long closing waits for a cancelled export to stop writing. */
     private static final long EXPORT_STOP_WAIT_MILLIS = 3000;
 
@@ -233,7 +236,10 @@ public final class PlotController implements AutoCloseable {
         commitOnEnterOrFocusLoss(view.familyParameter, this::applyFamilyParameter);
         commitOnEnterOrFocusLoss(view.curveCount, this::applyCurveCount);
 
-        bindToggle(view.logSpacing, model::setLogSpacing);
+        bindToggle(view.logSpacing, value -> {
+            model.setLogSpacing(value);
+            reclampLevels();
+        });
         bindToggle(view.showBackground, model::setShowBackground);
         bindToggle(view.showExtrema, model::setShowExtrema);
         bindToggle(view.antiAlias, model::setAntiAlias);
@@ -993,11 +999,26 @@ public final class PlotController implements AutoCloseable {
                 ? new LevelRequest(newMinimum, Math.max(levelRequest.maximum(), newMaximum), true)
                 : new LevelRequest(Math.min(levelRequest.minimum(), newMinimum), newMaximum, true);
         pendingRangeAdjustment = RangeAdjustment.NONE;
+        reclampLevels();
         syncSlidersFromModel();
         if (source.getValueIsAdjusting()) {
             requestInteractiveRender();
         } else {
             requestFullRender();
+        }
+    }
+
+    /**
+     * Has the next full render clamp the levels again if one is not shown where it was asked
+     * for, since its place depends on the spacing and on the other one, or if the lower one is
+     * a zero, for which a logarithmic spacing has no place. Otherwise it would move at the next
+     * pan or load.
+     */
+    private void reclampLevels() {
+        if (model.getDistanceMin() != levelRequest.minimum()
+                || model.getDistanceMax() != levelRequest.maximum()
+                || model.getDistanceMin() == 0 && model.snapshot().logSpacing()) {
+            markRangeAdjustment(RangeAdjustment.CLAMP);
         }
     }
 
@@ -1075,7 +1096,7 @@ public final class PlotController implements AutoCloseable {
         final RangeResolution resolution = resolveRange(
                 fullMin, fullMax, model.getDistanceMin(), model.getDistanceMax(),
                 levelRequest.minimum(), levelRequest.maximum(), pendingRangeAdjustment,
-                result.extrema(), trustedExtrema);
+                model.snapshot().logSpacing(), result.extrema(), trustedExtrema);
         fullMin = resolution.fullMin();
         fullMax = resolution.fullMax();
         if (trustedExtrema && extrema != null) {
@@ -1115,11 +1136,15 @@ public final class PlotController implements AutoCloseable {
      */
     static String renderStatus(final RenderResult result, final boolean adjustmentDeferred,
             final String exportStatus, final String cacheSummary) {
-        return String.format(Locale.ROOT, "%s · %.1f ms · %d×%d%s%s%s · cache %s",
+        final boolean logSpacingIgnored = result.renderPackage()
+                .filter(drawn -> drawn.snapshot().logSpacing() && drawn.snapshot().distanceMin() <= 0)
+                .isPresent();
+        return String.format(Locale.ROOT, "%s · %.1f ms · %d×%d%s%s%s%s · cache %s",
                 result.quality() == RenderQuality.FULL ? "Full" : "Preview",
                 result.renderNanos() / 1_000_000.0,
                 result.image().getWidth(), result.image().getHeight(),
                 result.extrema().isEmpty() ? " · no finite samples" : "",
+                logSpacingIgnored ? " · log spacing needs levels above 0" : "",
                 result.precisionLimited()
                         ? adjustmentDeferred
                                 ? " · precision limited · resolving exact range"
@@ -1134,15 +1159,18 @@ public final class PlotController implements AutoCloseable {
      * display from the range the user last asked for, {@code [requestedMin,
      * requestedMax]}, not from the previous display: clamping to the visible
      * field while zoomed in must not permanently narrow the levels once the
-     * view zooms back out. Fits and the sliders span the field's display range;
-     * a clamp allows every sampled value, so that levels chosen beside a pole
-     * stay.
+     * view zooms back out. Fits and the sliders span the field's display range.
+     * A clamp leaves a level among the sampled values where it was asked for,
+     * also beside a pole. At its own extremes the field has points and no
+     * curves, so a level asked for beyond them goes a little inside, as a fit
+     * does. The display range of a logarithmic spacing has left out the
+     * extremes already, and a fit takes all of it.
      */
     static RangeResolution resolveRange(final double previousFullMin,
             final double previousFullMax, final double oldMin, final double oldMax,
             final double requestedMin, final double requestedMax,
-            final RangeAdjustment adjustment, final Optional<FieldExtrema> extrema,
-            final boolean trustedExtrema) {
+            final RangeAdjustment adjustment, final boolean logSpacing,
+            final Optional<FieldExtrema> extrema, final boolean trustedExtrema) {
         if (!trustedExtrema) {
             return new RangeResolution(previousFullMin, previousFullMax, oldMin, oldMax,
                     false, adjustment != RangeAdjustment.NONE, false);
@@ -1175,19 +1203,28 @@ public final class PlotController implements AutoCloseable {
         final double highest = Math.max(resolvedFullMax, sampled.maximum());
         final boolean requestMet = requestedMin <= highest && requestedMax >= lowest
                 && requestedMin <= requestedMax;
+        // A field without positive values gets linear levels all the same
+        final boolean logarithmic = logSpacing && resolvedFullMin > 0;
         double newMin = oldMin;
         double newMax = oldMax;
         if (adjustment != RangeAdjustment.NONE) {
             if (adjustment == RangeAdjustment.AUTO_FIT || !requestMet) {
-                newMin = ScalarRanges.interpolate(resolvedFullMin, resolvedFullMax, 0.05);
-                newMax = ScalarRanges.interpolate(resolvedFullMin, resolvedFullMax, 0.95);
+                final double margin = logarithmic ? 0 : FIT_MARGIN;
+                newMin = ScalarRanges.interpolate(resolvedFullMin, resolvedFullMax, margin);
+                newMax = ScalarRanges.interpolate(resolvedFullMin, resolvedFullMax, 1 - margin);
             } else {
-                newMin = Math.max(lowest, requestedMin);
-                newMax = Math.min(highest, requestedMax);
-                if (newMin > newMax) {
-                    newMin = ScalarRanges.interpolate(resolvedFullMin, resolvedFullMax, 0.05);
-                    newMax = ScalarRanges.interpolate(resolvedFullMin, resolvedFullMax, 0.95);
-                }
+                final double lower = Math.max(lowest, requestedMin);
+                final double upper = Math.min(highest, requestedMax);
+                // A share of the levels asked for, not of the view, or every pan and zoom would
+                // move them. Beside a pole the display range is the smaller one.
+                final double inset = Math.min(
+                        ScalarRanges.interpolate(lower, upper, CLAMP_MARGIN) - lower,
+                        ScalarRanges.interpolate(resolvedFullMin, resolvedFullMax, CLAMP_MARGIN)
+                                - resolvedFullMin);
+                // Zero has no place in a logarithmic spacing, however close the field comes to it
+                newMin = logarithmic && requestedMin <= 0 && lowest >= 0
+                        ? lowest + inset : clampedMinimum(requestedMin, lowest, inset);
+                newMax = -clampedMinimum(-requestedMax, -highest, inset);
             }
         }
         // Configured levels are exact model state, not noisy measurements: any
@@ -1195,6 +1232,21 @@ public final class PlotController implements AutoCloseable {
         final boolean changed = oldMin != newMin || oldMax != newMax;
         return new RangeResolution(resolvedFullMin, resolvedFullMax, newMin, newMax,
                 changed, false, requestMet);
+    }
+
+    /**
+     * Where a clamp puts the lower level; the upper one is asked for with all signs turned.
+     * Within the field it stays. From beyond the field's end it goes as far inside as it lies
+     * outside, up to the inset, so that it does not leap when a pan or a zoom moves that end
+     * past it. Zero stays, too, where the field comes that close to it, for how close depends
+     * on where the samples lie. It has no curve, but 0..3 with four curves means 1, 2 and 3.
+     */
+    private static double clampedMinimum(final double requested, final double lowest,
+            final double inset) {
+        if (requested >= lowest || requested == 0 && lowest <= inset) {
+            return requested;
+        }
+        return lowest + Math.min(inset, lowest - requested);
     }
 
     static boolean trustsRangeExtrema(final RenderQuality quality,

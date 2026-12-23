@@ -3,6 +3,7 @@ package nlipse.render;
 import java.awt.Color;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.IntStream;
 import nlipse.model.PlotSnapshot;
 
 /**
@@ -73,6 +74,12 @@ public final class RenderPackage {
 
     public Color levelColor(final int index) {
         return levelColors[index];
+    }
+
+    /** Indices of the levels that have a curve in this view. */
+    int[] drawnLevels() {
+        return IntStream.range(0, levels.length)
+                .filter(index -> !contours.polylines(index).isEmpty()).toArray();
     }
 
     public Optional<FieldExtrema> extrema() {

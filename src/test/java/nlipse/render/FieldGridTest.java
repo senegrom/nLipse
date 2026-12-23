@@ -69,6 +69,35 @@ class FieldGridTest {
         assertEquals(tiny.maximum(), tiny.displayMaximum());
     }
 
+    /** To a logarithm a zero is a pole: the range to show must not follow the samples beside it either. */
+    @Test
+    void zerosDoNotStretchTheLogarithmicDisplayRange() {
+        final Viewport viewport = new Viewport(-4, 4, -4, 4);
+        // Both foci of the Cassini product lie on a sample
+        final FieldExtrema ovals = FieldGrid.sample(
+                (x, y) -> Math.hypot(x - 1, y) * Math.hypot(x + 1, y),
+                viewport, 513, 513, 1, CancellationToken.NONE).getLogarithmicExtrema().orElseThrow();
+        assertEquals(0, ovals.minimum());
+        assertTrue(ovals.displayMinimum() > 0.2 && ovals.displayMinimum() < 2, ovals.toString());
+        assertTrue(ovals.displayMaximum() > 20 && ovals.displayMaximum() < ovals.maximum(), ovals.toString());
+
+        final FieldExtrema mixed = FieldGrid.sample((x, y) -> x,
+                viewport, 513, 513, 1, CancellationToken.NONE).getLogarithmicExtrema().orElseThrow();
+        assertEquals(-4, mixed.minimum());
+        assertTrue(mixed.displayMinimum() > 0 && mixed.displayMinimum() < 0.2, mixed.toString());
+    }
+
+    @Test
+    void aFieldWithoutARangeOfPositiveValuesHasNoLogarithmicOne() {
+        final Viewport viewport = new Viewport(-4, 4, -4, 4);
+        assertTrue(FieldGrid.sample((x, y) -> -1 - x * x, viewport, 50, 50, 1,
+                CancellationToken.NONE).getLogarithmicExtrema().isEmpty());
+        assertTrue(FieldGrid.sample((x, y) -> 7, viewport, 50, 50, 1,
+                CancellationToken.NONE).getLogarithmicExtrema().isEmpty());
+        assertTrue(FieldGrid.sample((x, y) -> Double.NaN, viewport, 50, 50, 1,
+                CancellationToken.NONE).getLogarithmicExtrema().isEmpty());
+    }
+
     @Test
     void fieldWithoutFiniteSamplesHasNoExtrema() {
         final FieldGrid grid = FieldGrid.sample((x, y) -> x < 0

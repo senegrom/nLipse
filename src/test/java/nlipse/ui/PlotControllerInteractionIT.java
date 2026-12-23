@@ -9,6 +9,7 @@ import java.awt.event.ActionEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.swing.JDialog;
@@ -17,12 +18,14 @@ import javax.swing.Timer;
 import nlipse.model.CurveType;
 import nlipse.model.Focus;
 import nlipse.model.PlotConfig;
+import nlipse.model.PlotConfigIO;
 import nlipse.model.PlotModel;
 import nlipse.render.AsyncRenderService;
 import nlipse.render.PlotRenderer;
 import nlipse.render.RenderQuality;
 import nlipse.render.Viewport;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** Canvas gestures through the controller's real listeners, run in CI under Xvfb. */
 class PlotControllerInteractionIT {
@@ -289,6 +292,107 @@ class PlotControllerInteractionIT {
         }
     }
 
+    /**
+     * The levels of a Cassini product are spaced logarithmically, but a fit left all that lies
+     * below 5% of the largest value without a curve, the ovals around single foci with it. The
+     * left end of "Level min" was the sample nearest to a focus: 5e-17, or 0 for a focus set
+     * with the mouse, and then the levels became linear without a word.
+     */
+    @Test
+    void cassiniLevelsReachTheOvalsAroundTheFoci() throws Exception {
+        withPlot(PlotConfig.defaults(), (model, view, controller, fullRenders) -> {
+            step(fullRenders, () -> view.curveType.setSelectedItem(CurveType.CASSIN));
+            final double lowest = levels(model).get(0);
+            assertTrue(lowest > 0.5 && lowest < 3, "fitted to " + levels(model));
+
+            step(fullRenders, () -> {
+                mouse(view, MouseEvent.MOUSE_PRESSED, 60, 80);
+                mouse(view, MouseEvent.MOUSE_RELEASED, 60, 80);
+            });
+            assertTrue(view.distanceMinLabel.getText().contains("(field min: 0.0000)"),
+                    "the new focus is not on a sample: " + view.distanceMinLabel.getText());
+            step(fullRenders, () -> view.fitDistance.doClick());
+            final double fitted = levels(model).get(0);
+            step(fullRenders, () -> view.distanceMin.setValue(1));
+            step(fullRenders, () -> view.distanceMin.setValue(0));
+            assertEquals(fitted, levels(model).get(0), "the left end is where a fit starts");
+        });
+    }
+
+    /**
+     * Every pan, zoom, resize and load clamps the levels. Any that could still move then would
+     * do so at a pan by one pixel, and a saved plot would open with others than it had.
+     */
+    @Test
+    void levelsDoNotMoveAtTheNextPanOrLoad(@TempDir final Path folder) throws Exception {
+        final PlotConfig stock = PlotConfig.defaults();
+        final PlotConfig fromZero = new PlotConfig(stock.curveType(), stock.familyParameter(), stock.foci(),
+                0, 12, stock.curveCount(), stock.viewport(), stock.showBackground(), stock.showExtrema(),
+                stock.antiAlias(), stock.logSpacing(), stock.showLegend());
+        withPlot(fromZero, (model, view, controller, fullRenders) -> {
+            step(fullRenders, () -> view.logSpacing.doClick());
+            assertAPanMovesNoLevel(model, view, fullRenders);
+            step(fullRenders, () -> view.distanceMax.setValue(20));
+            assertAPanMovesNoLevel(model, view, fullRenders);
+            assertALoadMovesNoLevel(folder, model, controller, fullRenders);
+            step(fullRenders, () -> view.fitDistance.doClick());
+            assertAPanMovesNoLevel(model, view, fullRenders);
+            assertALoadMovesNoLevel(folder, model, controller, fullRenders);
+        });
+        // A zero stays in an even spacing and has no place in a logarithmic one
+        withPlot(config(CurveType.NEAREST, 0, 3, 4, stock.viewport()), (model, view, controller, fullRenders) -> {
+            step(fullRenders, () -> view.logSpacing.doClick());
+            assertTrue(levels(model).get(0) > 0.01, "logarithmic from " + levels(model));
+            assertAPanMovesNoLevel(model, view, fullRenders);
+            step(fullRenders, () -> view.logSpacing.doClick());
+            assertEquals(List.of(0.0, 3.0), levels(model));
+        });
+    }
+
+    /**
+     * The lowest of levels typed from below the field is drawn a little inside it. If that were
+     * a share of the view, all contours but the highest would move with every zoom out. And
+     * levels typed from 0 on to get round values, such as 1, 2 and 3, have to keep them.
+     */
+    @Test
+    void levelsStayWhereTheyAreWhenMoreOfTheFieldComesIntoSight() throws Exception {
+        final Viewport region = PlotConfig.defaults().viewport();
+        withPlot(config(CurveType.LIPSE, 0, 12, 12, region), (model, view, controller, fullRenders) -> {
+            final List<Double> opened = levels(model);
+            step(fullRenders, () -> wheel(view, 290, 330, 3));
+            assertEquals(opened.get(0), levels(model).get(0), 1e-3);
+            step(fullRenders, () -> pan(view, 90, 60));
+            assertEquals(opened.get(0), levels(model).get(0), 1e-3);
+            assertEquals(12, levels(model).get(1));
+        });
+        withPlot(config(CurveType.NEAREST, 0, 3, 4, region), (model, view, controller, fullRenders) -> {
+            assertEquals(List.of(0.0, 3.0), levels(model));
+            step(fullRenders, () -> wheel(view, 290, 330, 3));
+            assertEquals(List.of(0.0, 3.0), levels(model));
+        });
+    }
+
+    /**
+     * Beside a focus on a sample the sliders reach down to 0, where the nearest distance has
+     * points and no curve. The knob must not spring back from there to the first curve.
+     */
+    @Test
+    void aSliderStaysAtItsLeftEnd() throws Exception {
+        withPlot(PlotConfig.defaults(), (model, view, controller, fullRenders) -> {
+            step(fullRenders, () -> {
+                view.curveType.setSelectedItem(CurveType.NEAREST);
+                mouse(view, MouseEvent.MOUSE_PRESSED, 60, 80);
+                mouse(view, MouseEvent.MOUSE_RELEASED, 60, 80);
+            });
+            assertTrue(view.distanceMinLabel.getText().contains("(field min: 0.0000)"),
+                    "the new focus is not on a sample: " + view.distanceMinLabel.getText());
+            step(fullRenders, () -> view.distanceMin.setValue(0));
+            assertEquals(0, levels(model).get(0));
+            assertEquals(0, view.distanceMin.getValue());
+            assertAPanMovesNoLevel(model, view, fullRenders);
+        });
+    }
+
     /** The labels showed a guess from the stock levels as the field's range until the first picture came. */
     @Test
     void theLevelLabelsDoNotInventAField() throws Exception {
@@ -323,6 +427,25 @@ class PlotControllerInteractionIT {
                 && shown.yMin() <= region.yMin() && shown.yMax() >= region.yMax(), shown.toString());
         assertTrue(shown.xMin() == region.xMin() && shown.xMax() == region.xMax()
                 || shown.yMin() == region.yMin() && shown.yMax() == region.yMax(), shown.toString());
+    }
+
+    private static void assertAPanMovesNoLevel(final PlotModel model, final PlotWindow view,
+            final AtomicInteger fullRenders) throws Exception {
+        final List<Double> put = levels(model);
+        step(fullRenders, () -> pan(view, 1, 0));
+        final List<Double> panned = levels(model);
+        assertEquals(put.get(0), panned.get(0), 1e-3, put + " became " + panned);
+        assertEquals(put.get(1), panned.get(1), 1e-3, put + " became " + panned);
+    }
+
+    private static void assertALoadMovesNoLevel(final Path folder, final PlotModel model,
+            final PlotController controller, final AtomicInteger fullRenders) throws Exception {
+        final List<Double> put = levels(model);
+        final Path file = folder.resolve("levels.properties");
+        PlotConfigIO.save(file, controller.setup());
+        final PlotConfig loaded = PlotConfigIO.load(file);
+        step(fullRenders, () -> controller.applySetup(loaded));
+        assertEquals(put, levels(model), "saved and loaded");
     }
 
     /** The title of the modal dialog that an action on the event thread opens. It is closed at once. */

@@ -108,6 +108,7 @@ public final class PlotWindow extends JFrame {
         final JPanel countRow = rowPanel();
         countRow.add(new JLabel("Count:"));
         countRow.add(curveCount);
+        logSpacing.setToolTipText("The levels stay evenly spaced while the lower one is 0 or less");
         countRow.add(logSpacing);
         distancePanel.add(countRow);
         final JPanel distanceButtons = rowPanel();

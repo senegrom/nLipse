@@ -2,6 +2,7 @@ package nlipse.render;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -314,6 +315,24 @@ class PlotRendererTest {
                 PlotRenderer.legendLevelIndices(200, 5));
         assertArrayEquals(new int[]{199}, PlotRenderer.legendLevelIndices(200, 1));
         assertEquals(0, PlotRenderer.legendLevelIndices(10, 0).length);
+    }
+
+    /** At its own minimum the field has a point and no curve, and beyond its maximum it has neither. */
+    @Test
+    void theLegendListsOnlyLevelsWithACurve() {
+        final PlotSnapshot distance = new PlotSnapshot(CurveType.NEAREST,
+                CurveType.NEAREST.defaultParameter(), List.of(new Focus(0, 0, 1)), 0, 6, 7,
+                new Viewport(-4, 4, -4, 4), true, true, true, false, true, -1);
+        final RenderPackage completed = new PlotRenderer().render(
+                new RenderRequest(distance, 201, 201, RenderQuality.FULL),
+                CancellationToken.NONE).renderPackage().orElseThrow();
+
+        assertEquals(7, completed.levelCount());
+        assertArrayEquals(new int[]{1, 2, 3, 4, 5}, PlotRenderer.legendLevels(completed, 12));
+        assertArrayEquals(new int[]{1, 5}, PlotRenderer.legendLevels(completed, 2));
+        final String svg = SvgPlotWriter.write(completed);
+        assertTrue(svg.contains(">1.000<") && svg.contains(">5.000<"));
+        assertFalse(svg.contains(">0.000<") || svg.contains(">6.000<"));
     }
 
     @Test

@@ -20,6 +20,8 @@ For a point `(x, y)`, let `dᵢ` be its Euclidean distance from focus `i`, `wᵢ
 - **Smooth farthest envelope:** `τ ln(mean exp(zᵢ/τ))` for finite `τ > 0`.
 - **Gaussian radial-basis field:** `Σ wᵢ exp(−dᵢ²/(2σ²))` for finite `σ > 0`; signed weights create peaks, wells, saddles, and nodal contours.
 
+The levels of the Cassini family are spaced logarithmically by default, and "Log spacing" does so for any other family. Shading, "Fit levels" and the sliders then span the middle 98% of the positive values. A lower level of 0 or less has no place among such levels. In a field without negative values they start a little above its smallest value instead; in any other they stay evenly spaced, and the status line says so.
+
 The magnitude-only envelope, quadratic, range, power-mean, median, and smooth-envelope families ignore weight signs. Weight signs remain meaningful for the n-ellipse, Cassini, n-hyperbola, inverse potential, and Gaussian families. Both the setup dialog and the right-hand control bar show the selected family's formula, geometric interpretation, weight semantics, parameter meaning, and current parameter value.
 
 The parameter box accepts ordinary integer or decimal text. For the power mean it also accepts `inf`, `+inf`, `-inf`, `infinity`, `+∞`, and `−∞`. Press Enter or move focus away from the box to validate the value and refresh the right-hand explanation.

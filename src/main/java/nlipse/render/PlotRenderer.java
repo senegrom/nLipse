@@ -112,8 +112,7 @@ public final class PlotRenderer implements RenderEngine {
             cachedLayer = null;
             cacheableArtifacts = !exactBudget.exhausted();
         }
-        final Optional<FieldExtrema> extrema = snapshot.curveType().hasPole(snapshot.foci())
-                ? grid.getExtremaBesidePoles() : grid.getExtrema();
+        final Optional<FieldExtrema> extrema = displayedExtrema(snapshot, grid);
         final RenderPackage completed = new RenderPackage(snapshot,
                 request.width(), request.height(), request.quality(), levels,
                 levelColors(levels.length), extrema, contours);
@@ -157,6 +156,19 @@ public final class PlotRenderer implements RenderEngine {
      *  case in which every sample would otherwise be evaluated exactly. */
     static long exactBudget(final int width, final int height) {
         return Math.clamp((long) width + height, 4096, 65_536);
+    }
+
+    /** The grid's extrema with the display range that suits the field and the spacing of its levels. */
+    private static Optional<FieldExtrema> displayedExtrema(final PlotSnapshot snapshot,
+            final FieldGrid grid) {
+        if (snapshot.logSpacing()) {
+            final Optional<FieldExtrema> logarithmic = grid.getLogarithmicExtrema();
+            if (logarithmic.isPresent()) {
+                return logarithmic;
+            }
+        }
+        return snapshot.curveType().hasPole(snapshot.foci())
+                ? grid.getExtremaBesidePoles() : grid.getExtrema();
     }
 
     private static double[] contourLevels(final PlotSnapshot snapshot, final FieldGrid grid) {
@@ -663,6 +675,13 @@ public final class PlotRenderer implements RenderEngine {
         return indices;
     }
 
+    /** The levels a legend shows. One without a curve, such as the field's own minimum, is not among them. */
+    static int[] legendLevels(final RenderPackage completed, final int maximumRows) {
+        final int[] drawn = completed.drawnLevels();
+        return Arrays.stream(legendLevelIndices(drawn.length, maximumRows))
+                .map(row -> drawn[row]).toArray();
+    }
+
     static String formatLevel(final double level) {
         return String.format(Locale.ROOT, "%.4g", level);
     }
@@ -672,7 +691,7 @@ public final class PlotRenderer implements RenderEngine {
         final int rowHeight = metrics.getHeight() + 2;
         final int availableRows = Math.max(0,
                 (completed.height() - 2 * LEGEND_MARGIN - 2 * LEGEND_PADDING + 2) / rowHeight);
-        final int[] indices = legendLevelIndices(completed.levelCount(), availableRows);
+        final int[] indices = legendLevels(completed, availableRows);
         if (indices.length == 0) {
             return;
         }

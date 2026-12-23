@@ -21,7 +21,7 @@ class SvgPlotWriterTest {
         final PlotSnapshot snapshot = new PlotSnapshot(
                 CurveType.LIPSE, CurveType.LIPSE.defaultParameter(),
                 List.of(new Focus(-1, 0, 1), new Focus(1, 0, 1), new Focus(0, 1, 0.5)),
-                1.5, 4, 8, new Viewport(-2, 2, -2, 2),
+                3, 6, 8, new Viewport(-2, 2, -2, 2),
                 true, true, true, false, true, 1);
 
         final String svg = write(snapshot, 200, 150);
@@ -37,8 +37,8 @@ class SvgPlotWriterTest {
         assertEquals(2 + document.getElementsByTagName("text").getLength(),
                 document.getElementsByTagName("line").getLength());
         assertEquals(7, document.getElementsByTagName("text").getLength());
-        assertTrue(svg.contains(">4.000<"));
-        assertTrue(svg.contains(">1.500<"));
+        assertTrue(svg.contains(">6.000<"));
+        assertTrue(svg.contains(">3.000<"));
         assertTrue(svg.contains(SvgPlotWriterTest.color(PlotRenderer.curveColor(0, 8))));
     }
 
