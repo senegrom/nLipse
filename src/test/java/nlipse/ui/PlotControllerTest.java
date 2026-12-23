@@ -56,6 +56,13 @@ class PlotControllerTest {
         }
     }
 
+    /** Zoomed out of a well, the labels said "field max: -0.0000". */
+    @Test
+    void aZeroIsShownWithoutASign() {
+        assertEquals("0.0000", PlotController.digitsText(-0.0, 5));
+        assertEquals("-1.2000e-310", PlotController.digitsText(-1.2e-310, 5));
+    }
+
     @Test
     void retainsEveryRepresentableLevelChange() {
         // A clamp moving a level by one ulp changes it; -0.0 and 0.0 are one level

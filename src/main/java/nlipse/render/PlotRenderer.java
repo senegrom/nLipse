@@ -99,9 +99,10 @@ public final class PlotRenderer implements RenderEngine {
             cachedLayer = cachedFull.layer();
             cacheableArtifacts = true;
         } else {
-            final ExactBudget exactBudget = request.exactRequired()
-                    ? ExactBudget.unlimited()
-                    : ExactBudget.limited(exactBudget(request.width(), request.height()));
+            // The limit of an exact picture is out of reach. The shared unlimited allowance is
+            // for single values, which are correctly rounded even where no picture could show it.
+            final ExactBudget exactBudget = ExactBudget.limited(request.exactRequired()
+                    ? Long.MAX_VALUE : exactBudget(request.width(), request.height()));
             final DistanceField field = DistanceFields.create(snapshot.curveType(), snapshot.foci(),
                     snapshot.familyParameter(), exactBudget);
             try {
@@ -145,9 +146,9 @@ public final class PlotRenderer implements RenderEngine {
                 System.nanoTime() - started, !cacheableArtifacts, Optional.of(completed));
     }
 
-    /** Ill-conditioned samples normally form a curve, so a per-pass allowance that
-     *  scales with the image perimeter covers them while capping the degenerate
-     *  case in which every sample would otherwise be evaluated exactly. */
+    /** Ill-conditioned samples normally form a curve, so a per-pass allowance of the
+     *  image's width and height together, or of 4096 if that is more, covers them while
+     *  capping the degenerate case in which every sample would be evaluated exactly. */
     static long exactBudget(final int width, final int height) {
         return Math.clamp((long) width + height, 4096, 65_536);
     }
@@ -651,8 +652,12 @@ public final class PlotRenderer implements RenderEngine {
                 level = max;
             } else {
                 final double fraction = index / (double) (safeCount - 1);
-                level = useLog ? Math.exp(logMin + (logMax - logMin) * fraction)
+                final double exact = useLog ? Math.exp(logMin + (logMax - logMin) * fraction)
                         : ScalarRanges.interpolate(min, max, fraction);
+                // Of -1..0.5 with 16 curves the 0 comes out as -6e-17. The contour of that
+                // closes around the wells of a Gaussian field instead of being its nodal line
+                level = min < 0 && max > 0 && Math.abs(exact) <= 4 * Math.ulp(Math.max(-min, max))
+                        ? 0 : exact;
             }
             // log/exp need not round-trip an endpoint exactly. Clamp before
             // deduplicating and enforce monotonicity: adjacent binary64 bounds

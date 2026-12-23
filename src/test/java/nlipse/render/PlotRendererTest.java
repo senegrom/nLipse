@@ -174,6 +174,85 @@ class PlotRendererTest {
         }
     }
 
+    /**
+     * Some 38 widths from the foci a Gaussian is too small for a double. Its zeros counted as
+     * positive whatever their sign, so level 0 of a peak and a well was drawn as a large D: a
+     * part of the line between them and an arc.
+     */
+    @Test
+    void theNodalLineOfAPeakAndAWellRunsStraightAcrossThePicture() {
+        final Focus peak = new Focus(-1, -0.3, 1);
+        final Focus well = new Focus(1, 0.4, -1);
+        final double distance = Math.hypot(2, 0.7);
+        for (final double reach : new double[]{3, 20, 50, 3000, 1e12}) {
+            for (final RenderQuality quality : RenderQuality.values()) {
+                final String label = quality + " of a view of +-" + reach;
+                final RenderPackage completed = new PlotRenderer().render(new RenderRequest(
+                        gaussian(List.of(peak, well), -0.5, 0.5, reach), 301, 301, quality),
+                        CancellationToken.NONE).renderPackage().orElseThrow();
+                assertEquals(0, completed.level(5));
+                assertEquals(1, completed.contours().polylines(5).size(), label);
+                final ContourGeometry.Polyline line = completed.contours().polylines(5).getFirst();
+                final double pixel = 2 * reach / 300;
+                // Seen from still further away, two or three samples lie where the foci are
+                final double tolerance = reach > 50 ? quality.sampleStep()
+                        : quality == RenderQuality.FULL ? 0.02 : 0.5;
+                for (int point = 0; point < line.pointCount(); point++) {
+                    final double away = (2 * line.x(point) + 0.7 * (line.y(point) - 0.05)) / distance;
+                    assertEquals(0, away / pixel, tolerance, label);
+                }
+                assertEquals(reach, Math.abs(line.y(0)), 1e-9 * reach, label);
+                assertEquals(0, line.y(0) + line.y(line.pointCount() - 1), 1e-9 * reach, label);
+            }
+        }
+    }
+
+    /**
+     * In a logarithmic spacing the curves of a narrow Gaussian lie where it falls by a large factor
+     * from pixel to pixel. They were staircases up to 0.7 pixels beside their circles, and up to
+     * 3.6 in a preview.
+     */
+    @Test
+    void theCurvesOfANarrowGaussianAreCircles() {
+        final Focus focus = new Focus(0.11, -0.07, 1);
+        final PlotSnapshot narrow = new PlotSnapshot(CurveType.GAUSSIAN, 0.05, List.of(focus), 1e-300, 1e-10, 9,
+                new Viewport(-3, 3, -3, 3), false, false, true, true, false, -1);
+        final double pixel = 6.0 / 300;
+        for (final RenderQuality quality : RenderQuality.values()) {
+            final RenderPackage completed = new PlotRenderer().render(new RenderRequest(
+                    narrow, 301, 301, quality), CancellationToken.NONE).renderPackage().orElseThrow();
+            for (int level = 0; level < 9; level++) {
+                final double radius = 0.05 * Math.sqrt(-2 * Math.log(completed.level(level)));
+                assertEquals(1, completed.contours().polylines(level).size());
+                final ContourGeometry.Polyline circle = completed.contours().polylines(level).getFirst();
+                for (int point = 0; point < circle.pointCount(); point++) {
+                    assertEquals(radius / pixel, Math.hypot(circle.x(point) - focus.x(), circle.y(point) - focus.y()) / pixel,
+                            quality == RenderQuality.FULL ? 0.02 : 0.1, quality + " of level " + completed.level(level));
+                }
+            }
+        }
+    }
+
+    /**
+     * Wells alone have no nodal line. A ring of 314 pixels was drawn, and listed in the legend.
+     * With a peak and a well on one point beside them, a part of it was left.
+     */
+    @Test
+    void wellsHaveNoContourOfLevelZero() {
+        for (final List<Focus> foci : List.of(
+                List.of(new Focus(-1, -0.3, -1), new Focus(1, 0.4, -1)),
+                List.of(new Focus(20, 0.4, 1), new Focus(-20, -0.3, -1), new Focus(20, 0.4, -1)))) {
+            for (final RenderQuality quality : RenderQuality.values()) {
+                final RenderPackage completed = new PlotRenderer().render(new RenderRequest(
+                        gaussian(foci, -1, 0, 50), 301, 301, quality),
+                        CancellationToken.NONE).renderPackage().orElseThrow();
+                assertEquals(0, completed.level(10));
+                assertTrue(completed.contours().polylines(10).isEmpty(), quality + " of " + foci);
+                assertFalse(completed.contours().polylines(9).isEmpty(), quality + " of " + foci);
+            }
+        }
+    }
+
     @Test
     void selectionOnlyChangeReusesMarkerFreeLayer() {
         final PlotRenderer renderer = new PlotRenderer();
@@ -343,6 +422,22 @@ class PlotRendererTest {
                 Double.doubleToLongBits(logarithmic[0]));
         assertEquals(Double.doubleToLongBits(logarithmicMaximum),
                 Double.doubleToLongBits(logarithmic[logarithmic.length - 1]));
+    }
+
+    /** In 919 of these 1152 lists the level between the negative and the positive ones was some 1e-17. */
+    @Test
+    void aLevelMeantToBeZeroIsZero() {
+        for (final int hundredths : new int[]{5, 10, 20, 25, 30, 50, 100, 150}) {
+            for (int below = 1; below <= 12; below++) {
+                for (int above = 1; above <= 12; above++) {
+                    final double[] levels = PlotRenderer.levels(-below * hundredths / 100.0,
+                            above * hundredths / 100.0, below + above + 1, false);
+                    assertEquals(below + above + 1, levels.length);
+                    assertEquals(0.0, levels[below], levels[0] + ".." + levels[levels.length - 1]);
+                }
+            }
+        }
+        assertEquals(1e-9, PlotRenderer.levels(-1, 1 + 2e-9, 3, false)[1], 1e-16);
     }
 
     @Test
@@ -599,6 +694,12 @@ class PlotRendererTest {
             }
         }
         return new double[]{x / weight, y / weight};
+    }
+
+    private static PlotSnapshot gaussian(final List<Focus> foci, final double minimum,
+            final double maximum, final double reach) {
+        return new PlotSnapshot(CurveType.GAUSSIAN, 1, foci, minimum, maximum, 11,
+                new Viewport(-reach, reach, -reach, reach), true, true, true, false, true, -1);
     }
 
     private static PlotSnapshot snapshot(final double minimum, final double maximum,

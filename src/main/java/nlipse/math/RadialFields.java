@@ -23,7 +23,7 @@ final class RadialFields {
     }
 
     static DistanceField gaussian(final FocusSet foci, final double sigma) {
-        return new GaussianField(foci, sigma);
+        return new GaussianField(foci.withoutCancelledFoci(), sigma);
     }
 
     private static final class CassiniField implements DistanceField {
@@ -306,28 +306,20 @@ final class RadialFields {
     }
 
     private static final class GaussianField implements DistanceField {
-        /** A wholly underflowed sum whose magnitude bound sits this many ln-units
-         *  below {@code Double.MIN_VALUE} provably rounds to a signed zero. Two
-         *  ln-units dwarf the primitive error of the bound itself. */
-        private static final double DROPPED_ZERO_LOG_LIMIT =
-                Math.log(Double.MIN_VALUE) - 2;
-        /** Dropped terms at least this many ln-units below the surviving sum
-         *  cannot move it outside its own rounding neighbourhood. */
-        private static final double DROPPED_NEGLIGIBLE_LOG_MARGIN = 64;
-        /** ln-units by which one sign's underflowed mass must dominate, beyond
-         *  the focus-count factor, before the zero's sign is provable. */
-        private static final double DROPPED_SIGN_LOG_MARGIN = 1;
-        /** Relative error bound of a primitive ln-magnitude {@code ln|w| - ½(d/σ)²}:
-         *  the ratio carries a few ulps, which the square doubles. Beyond d/σ ≈ 1e8
-         *  that error alone exceeds {@link #DROPPED_SIGN_LOG_MARGIN}. */
-        private static final double DROPPED_LOG_RELATIVE_ERROR = 0x1.0p-46;
+        /**
+         * What the terms have to add up to, relative to the heaviest weight or to 1, for the
+         * rounding of a subnormal kernel or term to be lost among them.
+         */
+        private static final double PLAIN_SUM_LIMIT = 0x1.0p-1000;
 
         private final FocusSet foci;
         private final double sigma;
+        private final double smallestPlainSum;
 
         GaussianField(final FocusSet foci, final double sigma) {
             this.foci = foci;
             this.sigma = sigma;
+            smallestPlainSum = PLAIN_SUM_LIMIT * Math.max(1, foci.maximumAbsoluteWeight());
         }
 
         @Override
@@ -340,108 +332,80 @@ final class RadialFields {
             final FieldMath.CompensatedSum magnitudes = new FieldMath.CompensatedSum();
             boolean positive = false;
             boolean negative = false;
-            boolean exactNeeded = false;
-            double sensitiveMagnitude = 0;
-            boolean droppedPositive = false;
-            boolean droppedNegative = false;
-            double droppedPositiveLog = Double.NEGATIVE_INFINITY;
-            double droppedNegativeLog = Double.NEGATIVE_INFINITY;
             for (int index = 0; index < foci.size(); index++) {
-                final double weight = foci.weight(index);
-                if (weight == 0) {
+                if (!foci.isActive(index)) {
                     continue;
                 }
-                final double ordinaryDistance = foci.distance(index, x, y);
+                final double distance = foci.distance(index, x, y);
                 final double ratio = foci.distanceRatio(index, x, y, sigma);
                 if (Double.isNaN(ratio)) {
                     return Double.NaN;
                 }
-                exactNeeded |= finitePoint && FieldMath.distanceNeedsExact(ordinaryDistance)
-                        && Double.isFinite(foci.logDistance(index, x, y));
-                final double exponent = -0.5 * ratio * ratio;
-                final double kernel = Math.exp(exponent);
-                final boolean finiteExponent = Double.isFinite(exponent);
-                final boolean kernelUnderflowed = kernel == 0 && finiteExponent;
-                final boolean kernelRoundingSensitive =
-                        FieldMath.isMagnitudeRoundingSensitive(kernel);
-                double term = weight * kernel;
-                if (finiteExponent
-                        && (kernelUnderflowed || kernelRoundingSensitive || term == 0)) {
-                    term = FieldMath.multiplyFromLog(weight, exponent);
+                if (finitePoint && FieldMath.distanceNeedsExact(distance)
+                        && Double.isFinite(foci.logDistance(index, x, y))) {
+                    return ExactFieldMath.gaussian(foci, x, y, sigma);
                 }
-                if (term == 0) {
-                    // The whole term underflows binary64. Record its sign and
-                    // magnitude bound and decide after the sum whether it can
-                    // matter. Past d/σ ≈ 1.9e154 the square overflows: the log then
-                    // lies below ln|w| - MAX_VALUE, an upper bound whose error
-                    // allowance keeps a near tie with a finite exponent undecided.
-                    droppedPositive |= weight > 0;
-                    droppedNegative |= weight < 0;
-                    final double logMagnitude = Math.log(Math.abs(weight))
-                            + (finiteExponent ? exponent : -Double.MAX_VALUE);
-                    if (weight > 0) {
-                        droppedPositiveLog = Math.max(droppedPositiveLog, logMagnitude);
-                    } else {
-                        droppedNegativeLog = Math.max(droppedNegativeLog, logMagnitude);
-                    }
-                }
-                exactNeeded |= kernelUnderflowed && term != 0;
+                final double term = foci.weight(index) * Math.exp(-0.5 * ratio * ratio);
                 positive |= term > 0;
                 negative |= term < 0;
-                if (kernelRoundingSensitive
-                        || FieldMath.isMagnitudeRoundingSensitive(term)) {
-                    sensitiveMagnitude = Math.max(sensitiveMagnitude, Math.abs(term));
-                }
                 magnitudes.add(Math.abs(term));
                 sum.add(term);
             }
             final double result = sum.value();
-            final double droppedLog = Math.max(droppedPositiveLog, droppedNegativeLog);
-            if (finitePoint && (droppedPositive || droppedNegative) && !exactNeeded) {
-                final double countLog = Math.log(foci.activeCount());
-                final double droppedBoundLog = droppedLog + countLog;
-                if (result == 0 && !positive && !negative) {
-                    // Every term underflowed. The value provably rounds to zero
-                    // once the bound clears MIN_VALUE; the sign is provable when
-                    // only one sign occurs, or when one sign's largest term
-                    // dominates the other sign's total beyond the primitive error
-                    // of both bounds. Otherwise the exact evaluator decides.
-                    final double margin = countLog + DROPPED_SIGN_LOG_MARGIN
-                            + droppedLogError(droppedPositiveLog) + droppedLogError(droppedNegativeLog);
-                    if (droppedBoundLog < DROPPED_ZERO_LOG_LIMIT
-                            && (droppedPositive != droppedNegative
-                                    || Math.abs(droppedPositiveLog - droppedNegativeLog) > margin)) {
-                        final boolean positiveDominates = droppedPositive != droppedNegative
-                                ? droppedPositive : droppedPositiveLog > droppedNegativeLog;
-                        return positiveDominates ? 0.0 : -0.0;
-                    }
-                    exactNeeded = true;
-                } else if (!(Double.isFinite(result) && result != 0
-                        && droppedBoundLog < Math.log(Math.abs(result))
-                                - DROPPED_NEGLIGIBLE_LOG_MARGIN)) {
-                    exactNeeded = true;
-                }
+            if (!finitePoint) {
+                return result;
             }
-            // A coarsely rounded term matters only when the surviving sum does
-            // not dominate its entire magnitude by a provable margin.
-            final boolean roundingSensitive = sensitiveMagnitude != 0
-                    && !(Double.isFinite(result) && result != 0
-                            && sensitiveMagnitude <= Math.abs(result) * 0x1.0p-64);
-            final boolean uncertain = roundingSensitive
+            final double magnitude = magnitudes.value();
+            if (magnitude < smallestPlainSum) {
+                return foci.isRendered() ? farValue(x, y)
+                        : ExactFieldMath.gaussian(foci, x, y, sigma);
+            }
+            final boolean uncertain = FieldMath.isMagnitudeRoundingSensitive(magnitude)
                     || positive && negative
-                            && FieldMath.cancellationUncertain(result, magnitudes.value(),
-                                    foci.activeCount());
-            if (finitePoint && (exactNeeded || !Double.isFinite(result)
-                    || uncertain && foci.tryConsumeExact())) {
-                return ExactFieldMath.gaussian(foci, x, y, sigma);
-            }
-            return result;
+                            && FieldMath.cancellationUncertain(result, magnitude, foci.activeCount());
+            return !Double.isFinite(result) || uncertain && foci.tryConsumeExact()
+                    ? ExactFieldMath.gaussian(foci, x, y, sigma) : result;
         }
 
-        /** An absolute error bound of one primitive dropped ln-magnitude; none for an absent sign. */
-        private static double droppedLogError(final double logMagnitude) {
-            return Double.isFinite(logMagnitude)
-                    ? DROPPED_LOG_RELATIVE_ERROR * (Math.abs(logMagnitude) + 800) : 0;
+        /**
+         * The sum far away from every focus, for a picture. All that shows of it there is its
+         * sign, since contours of level 0 run where that changes; with the exact evaluator these
+         * samples would take ten times as long as the rest of a frame. So the terms are added up
+         * relative to the kernel of the nearest focus. The result has the rounding error of an
+         * ordinary sum, and one too small for a double is a zero with the sign of the sum.
+         */
+        private double farValue(final double x, final double y) {
+            int nearest = -1;
+            for (int index = 0; index < foci.size(); index++) {
+                if (foci.isActive(index) && (nearest < 0
+                        || foci.squaredRatioDifference(nearest, index, x, y, sigma) > 0)) {
+                    nearest = index;
+                }
+            }
+            final FieldMath.CompensatedSum sum = new FieldMath.CompensatedSum();
+            double magnitude = 0;
+            for (int index = 0; index < foci.size(); index++) {
+                if (foci.isActive(index)) {
+                    // In two halves: a large weight can make up for a kernel that underflows
+                    final double half = Math.exp(0.25
+                            * foci.squaredRatioDifference(nearest, index, x, y, sigma));
+                    final double term = foci.weight(index) * half * half;
+                    sum.add(term);
+                    magnitude += Math.abs(term);
+                }
+            }
+            final double relative = sum.value();
+            final double ratio = foci.distanceRatio(nearest, x, y, sigma);
+            final double exponent = -0.5 * ratio * ratio;
+            // Of terms that underflow together no more than the sign can be drawn
+            if (!Double.isFinite(relative)
+                    || FieldMath.cancellationUncertain(relative, magnitude, foci.activeCount())
+                            && FieldMath.expFromLog(Math.log(magnitude) + exponent) != 0
+                            && foci.tryConsumeExact()) {
+                return ExactFieldMath.gaussian(foci, x, y, sigma);
+            }
+            return Math.copySign(FieldMath.expFromLog(
+                    Math.log(Math.abs(relative)) + exponent), relative);
         }
     }
 }

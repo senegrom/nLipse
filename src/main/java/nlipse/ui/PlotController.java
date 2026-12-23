@@ -1365,8 +1365,9 @@ public final class PlotController implements AutoCloseable {
                 Math.max(Math.abs(minimum), Math.abs(maximum)), (maximum - minimum) / pixels, 5));
     }
 
-    private static String digitsText(final double value, final int digits) {
-        return String.format(Locale.ROOT, "%." + digits + "g", value);
+    static String digitsText(final double value, final int digits) {
+        // Adding 0 takes the sign off a zero, which can be the rounding of a value below it
+        return String.format(Locale.ROOT, "%." + digits + "g", value + 0.0);
     }
 
     private void syncTableFromModel() {

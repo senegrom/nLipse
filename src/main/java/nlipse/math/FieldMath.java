@@ -47,12 +47,6 @@ final class FieldMath {
         return Math.exp(logarithm);
     }
 
-    /** {@code signedFactor · e^logarithm} for a nonzero factor and a finite logarithm. */
-    static double multiplyFromLog(final double signedFactor, final double logarithm) {
-        final double magnitude = expFromLog(Math.log(Math.abs(signedFactor)) + logarithm);
-        return Math.copySign(magnitude, signedFactor);
-    }
-
     // A small guard band catches classification-changing double rounding while
     // remaining many orders of magnitude below ordinary user-scale values.
     private static final double UNDERFLOW_SENSITIVE_LIMIT =

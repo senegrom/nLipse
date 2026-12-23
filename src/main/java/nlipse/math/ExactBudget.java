@@ -29,12 +29,20 @@ public final class ExactBudget {
         return UNLIMITED_INSTANCE;
     }
 
-    /** Returns a new allowance with the given non-negative limit. */
+    /**
+     * Returns a new allowance with the given non-negative limit, for a field that is rendered:
+     * where a picture cannot show the last digits, its values are not resolved exactly.
+     */
     public static ExactBudget limited(final long limit) {
         if (limit < 0) {
             throw new IllegalArgumentException("Exact-evaluation budget must not be negative");
         }
         return new ExactBudget(limit);
+    }
+
+    /** Whether this is a rendered field's own allowance rather than that of direct evaluation. */
+    boolean isLimited() {
+        return limit != UNLIMITED;
     }
 
     /** Whether at least one precision-driven evaluation was denied. */

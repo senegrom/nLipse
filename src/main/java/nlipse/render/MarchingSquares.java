@@ -89,7 +89,7 @@ final class MarchingSquares {
             final double centreY = (y0 + y1) * 0.5;
             final double centre = Double.isFinite(knownCentre) ? knownCentre
                     : sample(field, viewport, grid, centreX, centreY);
-            if (Double.isFinite(centre) && (centre >= level) != (mask == 15)) {
+            if (Double.isFinite(centre) && reaches(centre, level) != (mask == 15)) {
                 token.throwIfCancelled();
                 final double top = sample(field, viewport, grid, centreX, y0);
                 final double right = sample(field, viewport, grid, x1, centreY);
@@ -117,10 +117,14 @@ final class MarchingSquares {
             return;
         }
 
-        final double topX = interpolate(x0, a, x1, b, level);
-        final double rightY = interpolate(y0, b, y1, c, level);
-        final double bottomX = interpolate(x1, c, x0, d, level);
-        final double leftY = interpolate(y1, d, y0, a, level);
+        final double topX = x0 + (x1 - x0)
+                * crossing(grid, field, viewport, level, x0, y0, a, x1, y0, b);
+        final double rightY = y0 + (y1 - y0)
+                * crossing(grid, field, viewport, level, x1, y0, b, x1, y1, c);
+        final double bottomX = x1 + (x0 - x1)
+                * crossing(grid, field, viewport, level, x1, y1, c, x0, y1, d);
+        final double leftY = y1 + (y0 - y1)
+                * crossing(grid, field, viewport, level, x0, y1, d, x0, y0, a);
 
         switch (mask) {
             case 1, 14 -> consumer.accept(levelIndex, x0, leftY, topX, y0);
@@ -156,7 +160,7 @@ final class MarchingSquares {
             final double centre = Double.isFinite(knownCentre) ? knownCentre
                     : sample(field, viewport, grid,
                             (x0 + x1) * 0.5, (y0 + y1) * 0.5);
-            highConnected = Double.isFinite(centre) && centre >= level;
+            highConnected = Double.isFinite(centre) && reaches(centre, level);
         }
         // Equal flags: the top-left and bottom-right corners connect, as the high
         // or the low pair, so the segments cut off the other two; else these two
@@ -206,32 +210,113 @@ final class MarchingSquares {
     private static int mask(final double a, final double b, final double c,
             final double d, final double level) {
         int mask = 0;
-        if (a >= level) {
+        if (reaches(a, level)) {
             mask |= 1;
         }
-        if (b >= level) {
+        if (reaches(b, level)) {
             mask |= 2;
         }
-        if (c >= level) {
+        if (reaches(c, level)) {
             mask |= 4;
         }
-        if (d >= level) {
+        if (reaches(d, level)) {
             mask |= 8;
         }
         return mask;
     }
 
-    private static double interpolate(final double coordinate0, final double value0,
-            final double coordinate1, final double value1, final double level) {
-        final double fraction;
-        if (value0 < value1) {
-            fraction = ScalarRanges.fraction(level, value0, value1);
-        } else if (value0 > value1) {
-            fraction = 1 - ScalarRanges.fraction(level, value1, value0);
-        } else {
-            fraction = 0.5;
+    /** A negative zero is a value below 0 that is too small for a double. */
+    private static boolean reaches(final double value, final double level) {
+        return Double.compare(value, level) >= 0;
+    }
+
+    /** The fraction of the way from one corner to the next at which the level lies. */
+    private static double crossing(final FieldGrid grid, final DistanceField field,
+            final Viewport viewport, final double level,
+            final double x0, final double y0, final double value0,
+            final double x1, final double y1, final double value1) {
+        final boolean start = reaches(value0, level);
+        if (start == reaches(value1, level)) {
+            return 0.5; // Not crossed, so no segment ends here
         }
-        return coordinate0 + (coordinate1 - coordinate0) * fraction;
+        final double ratio = value1 / value0;
+        if (ratio > 0.5 && ratio < 2) {
+            // Up to that factor the straight line is right to a tenth of the way, even for an exponential
+            return value0 < value1 ? ScalarRanges.fraction(level, value0, value1)
+                    : 1 - ScalarRanges.fraction(level, value1, value0);
+        }
+        if (level != 0 || Math.abs(value1 - value0) >= 0x1.0p-1000) {
+            return steepCrossing(grid, level, x0, y0, value0, x1, y1, value1);
+        }
+        // Next to the smallest double, a zero of either sign included, only the signs are right
+        double from = 0;
+        double to = 1;
+        for (int halving = 0; halving < 6; halving++) {
+            final double middle = (from + to) / 2;
+            if (reaches(sample(field, viewport, grid, x0 + (x1 - x0) * middle,
+                    y0 + (y1 - y0) * middle), level) == start) {
+                from = middle;
+            } else {
+                to = middle;
+            }
+        }
+        return (from + to) / 2;
+    }
+
+    /**
+     * The fraction of the way between two samples at which the field passes through a level, where
+     * it changes by more than a factor of 2 or its sign from one to the next. A straight line
+     * through the two values can miss the place by nearly a pixel, in a Gaussian seen from far away
+     * or a product with large exponents. Such a field is close to a sum of two exponentials, and a
+     * straight line is one, too. So the curve taken here is the one that goes through the samples
+     * before and after as well. If its two factors from sample to sample add up to s and multiply
+     * to p, then F(t + 1) = s F(t) - p F(t - 1). Over half the distance the factors are the square
+     * roots, and that gives the value in the middle.
+     */
+    private static double steepCrossing(final FieldGrid grid, final double level,
+            final double x0, final double y0, final double value0,
+            final double x1, final double y1, final double value1) {
+        if (Math.abs(value0) < Math.abs(value1) || value0 == -value1 && value0 < 0) {
+            // The cells on both sides of the edge must agree, so either starts from the larger
+            // value, and from the positive one of two that are equally large
+            return 1 - steepCrossing(grid, level, x1, y1, value1, x0, y0, value0);
+        }
+        // Relative to that value, so that products of the samples do not leave the double range
+        final double before = grid.finiteValueAtPixel(2 * x0 - x1, 2 * y0 - y1) / value0;
+        final double after = grid.finiteValueAtPixel(2 * x1 - x0, 2 * y1 - y0) / value0;
+        final double target = level / value0;
+        double start = 1;
+        double end = value1 / value0;
+        double product = (after - end * end) / (before * end - 1);
+        double sum = end + product * before;
+        final double squaredSumOfRoots = sum + 2 * Math.sqrt(product);
+        if (!(squaredSumOfRoots > 0 && squaredSumOfRoots < Double.POSITIVE_INFINITY)) {
+            // There is no such curve, or a sample is missing: a curve with two equal factors goes
+            // through three samples, and a straight line has two factors of 1
+            double factor = before > 1 ? (1 + Math.sqrt(Math.max(0, 1 - before * end))) / before
+                    : end + Math.sqrt(Math.max(0, end * end - after));
+            if (!(factor > 0)) {
+                factor = 1;
+            }
+            product = factor * factor;
+            sum = 2 * factor;
+        }
+        double fraction = 0;
+        double step = 1;
+        for (int halving = 0; halving < 16; halving++) {
+            product = Math.sqrt(product);
+            sum = Math.sqrt(sum + 2 * product);
+            step /= 2;
+            final double middle = (end + product * start) / sum;
+            if (middle >= target) {
+                start = middle;
+                fraction += step;
+            } else {
+                end = middle;
+            }
+        }
+        fraction += step * (start - target) / (start - end);
+        return Double.isNaN(fraction) ? 0.5 : fraction; // Values from both ends of the double range
     }
 
     private static double sample(final DistanceField field, final Viewport viewport,

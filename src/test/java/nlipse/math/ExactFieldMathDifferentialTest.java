@@ -1,6 +1,7 @@
 package nlipse.math;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
 import java.math.MathContext;
@@ -19,7 +20,7 @@ import org.junit.jupiter.api.Test;
  * rounding cell. That promise is checked here as strict bit equality with
  * 700-digit references on deliberately ill-conditioned inputs, which is what
  * exercises the per-call cancellation scales, the truncation contract of
- * DecimalMath.exp and the far-field signed-zero shortcut.
+ * DecimalMath.exp and the signed zeros of the far field.
  */
 class ExactFieldMathDifferentialTest {
     private static final MathContext REFERENCE = new MathContext(700, RoundingMode.HALF_EVEN);
@@ -143,7 +144,13 @@ class ExactFieldMathDifferentialTest {
                     sign, label + " exact evaluator");
             assertRoundsTo(expected,
                     DistanceFields.create(CurveType.GAUSSIAN, foci, 1).value(x, y),
-                    sign, label + " field shortcut");
+                    sign, label + " field");
+            assertRoundsTo(expected, rendered(foci, 1).value(x, y), sign, label + " in a picture");
+
+            foci.addFirst(new Focus(x / 3, y / 3, 1e-9));
+            foci.addLast(new Focus(x / 3, y / 3, -1e-9));
+            assertRoundsTo(expected, rendered(foci, 1).value(x, y), sign,
+                    label + " in a picture with two nearer ones that cancel");
         }
     }
 
@@ -172,8 +179,88 @@ class ExactFieldMathDifferentialTest {
             assertRoundsTo(0, ExactFieldMath.gaussian(FocusSet.from(foci), x, y, 1),
                     sign, label + " exact evaluator");
             assertRoundsTo(0, DistanceFields.create(CurveType.GAUSSIAN, foci, 1).value(x, y),
-                    sign, label + " field shortcut");
+                    sign, label + " field");
+            assertRoundsTo(0, rendered(foci, 1).value(x, y), sign, label + " in a picture");
         }
+    }
+
+    /**
+     * Where the kernels underflow, a picture adds the terms up relative to the nearest focus,
+     * without an exact evaluation. The points lie where some of the values can still be
+     * represented, and weights from 1e-60 to 1e60 make up for kernels that cannot.
+     */
+    @Test
+    void aGaussianTailInAPictureHasTheErrorOfAnOrdinarySum() {
+        final Random random = new Random(0x5441494cL);
+        int representable = 0;
+        for (int sample = 0; sample < 400; sample++) {
+            final double sigma = positiveFinite(random, -30, 30);
+            final List<Focus> foci = new ArrayList<>();
+            final List<Focus> magnitudes = new ArrayList<>();
+            final int count = 1 + random.nextInt(4);
+            for (int index = 0; index < count; index++) {
+                final double weight = randomFinite(random, sample % 2 == 0 ? -2 : -200, sample % 2 == 0 ? 2 : 200);
+                foci.add(new Focus(sigma * (4 * random.nextDouble() - 2), sigma * (4 * random.nextDouble() - 2), weight));
+                magnitudes.add(new Focus(foci.get(index).x(), foci.get(index).y(), Math.abs(weight)));
+            }
+            final double angle = 2 * Math.PI * random.nextDouble();
+            final double radius = sigma * (35 + 6 * random.nextDouble());
+            final double x = radius * Math.cos(angle);
+            final double y = radius * Math.sin(angle);
+            final double expected = ExactFieldMath.gaussian(FocusSet.from(foci), x, y, sigma);
+            final double terms = ExactFieldMath.gaussian(FocusSet.from(magnitudes), x, y, sigma);
+            assertEquals(expected, rendered(foci, sigma).value(x, y),
+                    1e-11 * terms + 2 * Double.MIN_VALUE, "sample " + sample);
+            representable += expected != 0 ? 1 : 0;
+        }
+        assertTrue(representable > 100, representable + " values were not 0");
+    }
+
+    /** Even beside the kernel of the nearest focus that of a heavy one can underflow. */
+    @Test
+    void aHeavyFocusFurtherAwayDecidesTheSignInAPicture() {
+        // 1e-300 e^-800 against 1e300 e^-1800
+        final List<Focus> foci = List.of(new Focus(40, 0, 1e-300), new Focus(-60, 0, -1e300));
+        assertBits(-0.0, ExactFieldMath.gaussian(FocusSet.from(foci), 0, 0, 1), "exact evaluator");
+        assertBits(-0.0, rendered(foci, 1).value(0, 0), "in a picture");
+    }
+
+    /**
+     * Nearly cancelling terms are resolved exactly within the allowance, near the foci as well
+     * as where the kernels underflow. The second pair even adds up to 0 in double arithmetic.
+     */
+    @Test
+    void cancellingTermsInAPictureSpendTheAllowance() {
+        for (final double shift : new double[]{1e-9, 1e-20}) {
+            final List<Focus> foci = List.of(new Focus(0, 0, 1), new Focus(shift, 0, -1));
+            for (final double x : new double[]{3, 37.3}) {
+                final double expected = gaussian(foci, x, 0, 1);
+                final String label = "shifted by " + shift + ", at " + x;
+                final ExactBudget budget = ExactBudget.limited(1);
+                final DistanceField field = DistanceFields.create(CurveType.GAUSSIAN, foci, 1, budget);
+                assertBits(expected, field.value(x, 0), label);
+                assertEquals(1, budget.spent(), label);
+                assertEquals(expected, field.value(x, 0), 1e-15 * Math.exp(-x * x / 2), label);
+                assertTrue(budget.exhausted(), label);
+            }
+        }
+
+        // Midway between two foci neither is the nearer one, and that is an ordinary cancellation
+        final List<Focus> pair = List.of(new Focus(-1, 0, 1), new Focus(1, 0, -1));
+        final ExactBudget midway = ExactBudget.limited(1);
+        assertBits(0.0, DistanceFields.create(CurveType.GAUSSIAN, pair, 1, midway).value(0, 0), "midway");
+        assertEquals(1, midway.spent());
+
+        // On the nodal line where the terms themselves are too small there is nothing to resolve
+        final ExactBudget unspent = ExactBudget.limited(1);
+        assertBits(0.0, DistanceFields.create(CurveType.GAUSSIAN, pair, 1, unspent).value(0, 100),
+                "far out on the nodal line");
+        assertEquals(0, unspent.spent());
+    }
+
+    /** The field as a picture samples it, here without any exact evaluation to spend. */
+    private static DistanceField rendered(final List<Focus> foci, final double sigma) {
+        return DistanceFields.create(CurveType.GAUSSIAN, foci, sigma, ExactBudget.limited(0));
     }
 
     /**

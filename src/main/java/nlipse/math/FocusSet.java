@@ -1,6 +1,10 @@
 package nlipse.math;
 
+import java.math.BigDecimal;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import nlipse.geometry.Point2;
 import nlipse.model.Focus;
 
 /** Compact immutable focal data plus overflow-safe distance primitives. */
@@ -14,14 +18,21 @@ final class FocusSet {
     private volatile ExactFocusData exactData;
 
     private FocusSet(final double[] xs, final double[] ys, final double[] weights,
-            final int activeCount, final double maximumAbsoluteWeight,
             final ExactBudget exactBudget) {
         this.xs = xs;
         this.ys = ys;
         this.weights = weights;
-        this.activeCount = activeCount;
-        this.maximumAbsoluteWeight = maximumAbsoluteWeight;
         this.exactBudget = exactBudget;
+        int active = 0;
+        double maximum = 0;
+        for (final double weight : weights) {
+            if (weight != 0) {
+                active++;
+                maximum = Math.max(maximum, Math.abs(weight));
+            }
+        }
+        activeCount = active;
+        maximumAbsoluteWeight = maximum;
     }
 
     static FocusSet from(final List<Focus> foci) {
@@ -36,8 +47,6 @@ final class FocusSet {
         final double[] xs = new double[size];
         final double[] ys = new double[size];
         final double[] weights = new double[size];
-        int activeCount = 0;
-        double maximumAbsoluteWeight = 0;
         for (int index = 0; index < size; index++) {
             final Focus focus = foci.get(index);
             if (focus == null) {
@@ -46,13 +55,28 @@ final class FocusSet {
             xs[index] = focus.x();
             ys[index] = focus.y();
             weights[index] = focus.weight();
-            if (focus.weight() != 0) {
-                activeCount++;
-                maximumAbsoluteWeight = Math.max(maximumAbsoluteWeight,
-                        Math.abs(focus.weight()));
+        }
+        return new FocusSet(xs, ys, weights, exactBudget);
+    }
+
+    /**
+     * This set without the foci whose weights add up to exactly 0 at one point: they are disabled.
+     * No sum of kernels changes by that. But around such a point the kernels of all others can
+     * vanish beside theirs, and the sum would be a 0 that has lost the sign of the others.
+     */
+    FocusSet withoutCancelledFoci() {
+        final Map<Point2, BigDecimal> sums = new HashMap<>();
+        for (int index = 0; index < size(); index++) {
+            sums.merge(new Point2(xs[index], ys[index]), AdaptiveDecimal.exact(weights[index]),
+                    BigDecimal::add);
+        }
+        final double[] remaining = weights.clone();
+        for (int index = 0; index < size(); index++) {
+            if (sums.get(new Point2(xs[index], ys[index])).signum() == 0) {
+                remaining[index] = 0;
             }
         }
-        return new FocusSet(xs, ys, weights, activeCount, maximumAbsoluteWeight, exactBudget);
+        return new FocusSet(xs, ys, remaining, exactBudget);
     }
 
     int size() {
@@ -85,6 +109,11 @@ final class FocusSet {
 
     boolean tryConsumeExact() {
         return exactBudget.tryConsume();
+    }
+
+    /** Whether the values make up a picture. One asked for by itself is to be rounded correctly. */
+    boolean isRendered() {
+        return exactBudget.isLimited();
     }
 
     ExactFocusData exactData() {
@@ -238,6 +267,23 @@ final class FocusSet {
             return ratio;
         }
         return FieldMath.expFromLog(logDistance(index, x, y) - Math.log(positiveScale));
+    }
+
+    /**
+     * (d₁² − d₂²) / scale² for the distances of a point from two foci: twice the product of the
+     * vectors from the first to the second and from the middle between them to the point. So it
+     * is right far away as well, where the squares differ in their last digits or not at all.
+     */
+    double squaredRatioDifference(final int first, final int second, final double x, final double y,
+            final double positiveScale) {
+        final double fromMiddleX = (x - xs[first]) / 2 + (x - xs[second]) / 2;
+        final double fromMiddleY = (y - ys[first]) / 2 + (y - ys[second]) / 2;
+        final double reach = Math.max(Math.abs(fromMiddleX), Math.abs(fromMiddleY));
+        // The reach multiplies last, or both parts could overflow with opposite signs
+        final double product = reach == 0 ? 0
+                : (xs[second] - xs[first]) * (fromMiddleX / reach)
+                        + (ys[second] - ys[first]) * (fromMiddleY / reach);
+        return product == 0 ? 0 : 2 * (product / positiveScale) * (reach / positiveScale);
     }
 
     private static double scaledAbsoluteDifference(final double first,
