@@ -3,6 +3,8 @@ package nlipse.math;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.management.ManagementFactory;
+import java.util.ArrayList;
 import java.util.List;
 import nlipse.model.Focus;
 import org.junit.jupiter.api.Test;
@@ -61,6 +63,25 @@ class ExactFieldMathCostTest {
 
         assertTrue(elapsed < 1_500_000_000L,
                 "exactly cancelling evaluations took " + elapsed / 1_000_000 + " ms");
+    }
+
+    /** Pair by pair a value took a quarter of a second, and a frame may ask for 4096 of them. */
+    @Test
+    void anExactHyperbolaOfAThousandFociStaysInteractive() {
+        final List<Focus> foci = new ArrayList<>();
+        for (int index = 0; index < 1000; index++) {
+            foci.add(new Focus(Math.cos(index), Math.sin(index * 1.3), 1 + index * 1e-3));
+        }
+        final FocusSet set = FocusSet.from(foci);
+        ExactFieldMath.hyperbola(set, 0.3, 0.4);
+        final long start = ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime();
+        for (int repeat = 0; repeat < 20; repeat++) {
+            ExactFieldMath.hyperbola(set, 0.3 + repeat * 0.1, 0.4);
+        }
+        final long elapsed = ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime() - start;
+
+        assertTrue(elapsed < 2_000_000_000L,
+                "20 values took " + elapsed / 1_000_000 + " ms of processor time");
     }
 
     private static void runZeroBatch() {

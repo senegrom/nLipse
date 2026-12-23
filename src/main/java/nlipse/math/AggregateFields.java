@@ -546,8 +546,7 @@ final class AggregateFields {
             final double upper = values[upperIndex];
             if (finitePoint
                     && (FieldMath.isMagnitudeRoundingSensitive(lower)
-                            || FieldMath.isMagnitudeRoundingSensitive(upper)
-                            || lowerIndex != upperIndex && lower == upper)
+                            || FieldMath.isMagnitudeRoundingSensitive(upper))
                     && foci.tryConsumeExact()) {
                 return ExactFieldMath.median(foci, x, y);
             }

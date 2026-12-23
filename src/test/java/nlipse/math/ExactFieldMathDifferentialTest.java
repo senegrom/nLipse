@@ -216,6 +216,82 @@ class ExactFieldMathDifferentialTest {
         assertTrue(representable > 100, representable + " values were not 0");
     }
 
+    /**
+     * Far away the rounding of its exponent costs a kernel up to 12 bits. What two nearly
+     * cancelling ones left could have 18 good bits, and nothing said so.
+     */
+    @Test
+    void nearlyCancellingKernelsKeepTheirBitsOrAreMarked() {
+        final Random random = new Random(0x50414952L);
+        int marked = 0;
+        for (int sample = 0; sample < 300; sample++) {
+            final double angle = 2 * Math.PI * random.nextDouble();
+            final double radius = 25 + 11 * random.nextDouble();
+            final double x = radius * Math.cos(angle);
+            final double y = radius * Math.sin(angle);
+            final double nearX = random.nextDouble() - 0.5;
+            final double nearY = random.nextDouble() - 0.5;
+            final double lead = (Math.pow(x - nearX, 2) + Math.pow(y - nearY, 2) - x * x - y * y) / 2;
+            final double left = Math.scalb(1 + random.nextDouble(), -5 - random.nextInt(25));
+            final List<Focus> foci = List.of(new Focus(0, 0, 1),
+                    new Focus(nearX, nearY, -Math.exp(lead) * (1 + left)));
+            final double expected = ExactFieldMath.gaussian(FocusSet.from(foci), x, y, 1);
+            final double tolerance = 0x1.0p-24 * Math.abs(expected);
+            assertEquals(expected, DistanceFields.create(CurveType.GAUSSIAN, foci, 1).value(x, y),
+                    tolerance, "sample " + sample);
+            final ExactBudget budget = ExactBudget.limited(0);
+            final double drawn = DistanceFields.create(CurveType.GAUSSIAN, foci, 1, budget).value(x, y);
+            if (budget.exhausted()) {
+                marked++;
+            } else {
+                assertEquals(expected, drawn, tolerance, "sample " + sample + " in a picture");
+            }
+        }
+        assertTrue(marked > 20 && marked < 150, marked + " of 300 values were marked");
+    }
+
+    /** The sizes of these terms add up to more than the largest double, while the sum itself is small. */
+    @Test
+    void theHeaviestKernelsMayCancelAsWell() {
+        final List<Focus> foci = List.of(new Focus(-1, 0, 1.7e308), new Focus(1, 0, -1.7e308));
+        for (final double x : new double[]{-1e-3, -1e-12, 1e-16}) {
+            final double expected = gaussian(foci, x, 0.3, 1);
+            assertBits(expected, DistanceFields.create(CurveType.GAUSSIAN, foci, 1).value(x, 0.3), "at " + x);
+            final ExactBudget budget = ExactBudget.limited(1);
+            final DistanceField field = DistanceFields.create(CurveType.GAUSSIAN, foci, 1, budget);
+            assertBits(expected, field.value(x, 0.3), "in a picture at " + x);
+            assertEquals(expected, field.value(x, 0.3), 1e-15 * 1.7e308, "without an allowance at " + x);
+            assertTrue(budget.exhausted(), "marked at " + x);
+        }
+    }
+
+    /** Values in random order, some of them equal, whether by equal or by different foci. */
+    @Test
+    void aHyperbolaOfManyFociRoundsExactly() {
+        final Random random = new Random(0x48595045L);
+        for (int sample = 0; sample < 25; sample++) {
+            final List<Focus> foci = new ArrayList<>(randomFoci(random, 12, -3, 3));
+            foci.addAll(foci.subList(0, 4));
+            for (int index = 1; index <= 6; index++) {
+                foci.add(new Focus(1 + 3 * index, 2 - 4 * index, 6.0 / index)); // each 30 from (1, 2)
+            }
+            java.util.Collections.shuffle(foci, random);
+            assertBits(hyperbola(foci, 1, 2), ExactFieldMath.hyperbola(FocusSet.from(foci), 1, 2),
+                    "sample " + sample);
+        }
+        // Distances that differ by 1e-42 to 1e-40, which the first rung resolves, or by 1e-62 to
+        // 1e-60, where it has the same midpoint for all of them and only the bound tells
+        for (int sample = 0; sample < 10; sample++) {
+            final double weight = 0.5 + random.nextDouble();
+            final double offset = sample % 2 == 0 ? 3e-20 : 3e-30;
+            final List<Focus> close = List.of(new Focus(1, 0, weight),
+                    new Focus(1, offset * random.nextDouble(), weight),
+                    new Focus(1, -offset * random.nextDouble(), weight));
+            assertBits(hyperbola(close, 0, 0), ExactFieldMath.hyperbola(FocusSet.from(close), 0, 0),
+                    "close sample " + sample);
+        }
+    }
+
     /** Even beside the kernel of the nearest focus that of a heavy one can underflow. */
     @Test
     void aHeavyFocusFurtherAwayDecidesTheSignInAPicture() {

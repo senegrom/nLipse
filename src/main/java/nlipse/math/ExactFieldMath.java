@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.math.MathContext;
 import java.math.RoundingMode;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -117,21 +118,27 @@ final class ExactFieldMath {
                     (first, second) -> new ValueGroup(first.squaredDistance(), first.weight(),
                             first.count() + 1));
         }
-        final List<ValueGroup> groups = new ArrayList<>(byValue.values());
         return AdaptiveDecimal.toDouble(context -> {
             final MathContext work = AdaptiveDecimal.guard(context);
-            final Ball[] values = new Ball[groups.size()];
-            for (int group = 0; group < values.length; group++) {
-                values[group] = Ball.exact(groups.get(group).squaredDistance()).sqrt(work)
-                        .multiply(groups.get(group).weight(), work);
+            final List<Map.Entry<Ball, Integer>> values = new ArrayList<>(byValue.size());
+            for (final ValueGroup group : byValue.values()) {
+                values.add(Map.entry(Ball.exact(group.squaredDistance()).sqrt(work)
+                        .multiply(group.weight(), work), group.count()));
             }
+            values.sort(Comparator.comparing(value -> value.getKey().midpoint()));
+            // In this order a midpoint is added once for every one below it and subtracted for
+            // every one above. That makes up the sum of all differences, and a value off by its
+            // radius changes each of its differences by no more, whatever the true order is.
             Ball sum = Ball.ZERO;
-            for (int group = 0; group < values.length; group++) {
-                for (int previous = 0; previous < group; previous++) {
-                    final long pairs = (long) groups.get(group).count() * groups.get(previous).count();
-                    sum = sum.add(values[group].subtract(values[previous], work).abs()
-                            .multiply(BigDecimal.valueOf(pairs), work), work);
-                }
+            long below = 0;
+            for (final Map.Entry<Ball, Integer> value : values) {
+                final long count = value.getValue();
+                final long others = size - count;
+                sum = sum.add(Ball.exact(value.getKey().midpoint())
+                                .multiply(BigDecimal.valueOf(count * (2 * below - others)), work), work)
+                        .add(Ball.of(BigDecimal.ZERO, value.getKey().radius()
+                                .multiply(BigDecimal.valueOf(count * others))), work);
+                below += count;
             }
             final BigDecimal divisor = BigDecimal.valueOf((long) size * (size - 1));
             return sum.multiply(TWO, work).divide(divisor, work);

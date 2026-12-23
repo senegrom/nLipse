@@ -97,6 +97,33 @@ class ExactBudgetRenderTest {
         assertTrue(millis < 10_000, "two frames took " + millis + " ms of processor time");
     }
 
+    /**
+     * Once the exponents of a Cassini product added up to 540, every sample asked for an exact
+     * evaluation, and with 480 those near the end of the range did. Contours do not need it.
+     */
+    @Test
+    void largeExponentsNeedNoExactEvaluation() {
+        for (final double weight : new double[]{160, 200, 5000}) {
+            assertDrawnWithoutExactEvaluation(CurveType.CASSIN, List.of(new Focus(2, 0, weight),
+                    new Focus(0, 1, weight), new Focus(-1, -1.5, weight)));
+        }
+    }
+
+    /** So did every sample of a median whose two middle distances are equal, as with three pairs of foci. */
+    @Test
+    void theMedianOfFociInPairsNeedsNoExactEvaluation() {
+        assertDrawnWithoutExactEvaluation(CurveType.MEDIAN, List.of(new Focus(2, 0, 1),
+                new Focus(2, 0, 1), new Focus(-1, 1, 1), new Focus(-1, 1, -1),
+                new Focus(0, -1, 0.5), new Focus(0, -1, 0.5)));
+    }
+
+    private static void assertDrawnWithoutExactEvaluation(final CurveType type, final List<Focus> foci) {
+        final PlotRenderer renderer = new PlotRenderer();
+        assertFalse(renderer.render(new RenderRequest(snapshot(type, foci), WIDTH, HEIGHT,
+                RenderQuality.FULL), CancellationToken.NONE).precisionLimited());
+        assertEquals(0, renderer.getExactEvaluations(), type + " " + foci);
+    }
+
     @Test
     void exhaustedRenderDoesNotSeedReusableApproximateArtifacts() {
         final PlotRenderer renderer = new PlotRenderer();

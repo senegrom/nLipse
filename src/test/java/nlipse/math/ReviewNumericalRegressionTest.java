@@ -1,6 +1,7 @@
 package nlipse.math;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.math.BigDecimal;
 import java.util.List;
@@ -355,6 +356,31 @@ class ReviewNumericalRegressionTest {
                 FocusSet.from(List.of(new Focus(1, 0, 1), new Focus(2, 0, -2))), 0, 0));
         assertEquals(0.0, ExactFieldMath.potential(
                 FocusSet.from(List.of(new Focus(0, 0, 1), new Focus(3, 3, -2))), 1, 1));
+    }
+
+    /**
+     * Every exponent multiplies the rounding of its logarithm. A picture gets by with 24 good
+     * bits, and a value asked for by itself is resolved exactly long before that.
+     */
+    @Test
+    void largeExponentsInAPictureKeep24Bits() {
+        final java.util.Random random = new java.util.Random(0x43415353L);
+        for (int sample = 0; sample < 200; sample++) {
+            final double size = Math.pow(10, 1 + 5 * random.nextDouble());
+            // Distances close to 1, or the product would be 0 or infinite
+            final List<Focus> foci = List.of(new Focus(1 + 0.5 / size, 0, size),
+                    new Focus(0, 1 - random.nextDouble() / size, size),
+                    new Focus(-0.6, 0.8 + random.nextDouble() / size, -size * random.nextDouble()));
+            final ExactBudget budget = ExactBudget.limited(0);
+            final double drawn = DistanceFields.create(CurveType.CASSIN, foci, 1, budget).value(0, 0);
+            final double exact = ExactFieldMath.cassini(FocusSet.from(foci), 0, 0);
+            assertTrue(exact > 0.01 && exact < 100, "sample " + sample + ": " + exact);
+            assertEquals(exact, drawn, 0x1.0p-24 * exact, "sample " + sample);
+            assertFalse(budget.exhausted(), "sample " + sample);
+            if (size > 1000) {
+                assertEquals(exact, DistanceFields.create(CurveType.CASSIN, foci).value(0, 0));
+            }
+        }
     }
 
     private static void assertCassiniPower(final double distance, final int weight) {

@@ -106,9 +106,12 @@ final class RadialFields {
             }
             final double normalized = normalizedSum.value();
             final double resultLogarithm = weightScale * normalized;
+            // This is the relative error of the result as well. For a picture 24 good bits are
+            // enough: large weights make the field as much steeper, so its contours stay put.
             final double amplifiedLogError = weightScale * normalizedLogErrors.value();
             final boolean roundingUncertain = normalizedWeightRoundingSensitive
-                    || amplifiedLogError > Math.max(0x1.0p-40, 8 * Math.ulp(resultLogarithm))
+                    || amplifiedLogError > Math.max(foci.isRendered() ? 0x1.0p-24 : 0x1.0p-40,
+                            8 * Math.ulp(resultLogarithm))
                     || positiveTerm && negativeTerm
                             && FieldMath.cancellationUncertain(normalized,
                                     normalizedMagnitudes.value(), foci.activeCount());
@@ -122,7 +125,8 @@ final class RadialFields {
                     Math.abs(resultLogarithm - FieldMath.LOG_MAX_VALUE) <= rangeSlack
                     || Math.abs(resultLogarithm - FieldMath.LOG_UNDERFLOW_THRESHOLD) <= rangeSlack;
             if (finitePoint && (exactNeeded || !Double.isFinite(resultLogarithm) || nearRangeLimit
-                    || (roundingUncertain || FieldMath.isMagnitudeRoundingSensitive(result))
+                    || (roundingUncertain
+                            || !foci.isRendered() && FieldMath.isMagnitudeRoundingSensitive(result))
                             && foci.tryConsumeExact())) {
                 return ExactFieldMath.cassini(foci, x, y);
             }
@@ -356,25 +360,29 @@ final class RadialFields {
                 return result;
             }
             final double magnitude = magnitudes.value();
-            if (magnitude < smallestPlainSum) {
-                return foci.isRendered() ? farValue(x, y)
+            // The rounding of its exponent takes some 12 of 53 bits off a kernel of 2^-1000. So
+            // 24 are left if the terms cancel down to 2^-16 of their size, but not at 2^-24.
+            // Terms too large to be added up without their signs make the magnitude a NaN
+            if (!(magnitude >= smallestPlainSum)
+                    || positive && negative && Math.abs(result) <= magnitude * 0x1.0p-16) {
+                return foci.isRendered() ? relativeSum(x, y)
                         : ExactFieldMath.gaussian(foci, x, y, sigma);
             }
-            final boolean uncertain = FieldMath.isMagnitudeRoundingSensitive(magnitude)
-                    || positive && negative
-                            && FieldMath.cancellationUncertain(result, magnitude, foci.activeCount());
-            return !Double.isFinite(result) || uncertain && foci.tryConsumeExact()
+            return !Double.isFinite(result)
+                    || FieldMath.isMagnitudeRoundingSensitive(magnitude) && foci.tryConsumeExact()
                     ? ExactFieldMath.gaussian(foci, x, y, sigma) : result;
         }
 
         /**
-         * The sum far away from every focus, for a picture. All that shows of it there is its
-         * sign, since contours of level 0 run where that changes; with the exact evaluator these
-         * samples would take ten times as long as the rest of a frame. So the terms are added up
-         * relative to the kernel of the nearest focus. The result has the rounding error of an
-         * ordinary sum, and one too small for a double is a zero with the sign of the sum.
+         * The sum for a picture where the terms nearly cancel or the kernels underflow. All that
+         * shows of it far away from every focus is its sign, since contours of level 0 run where
+         * that changes; with the exact evaluator those samples would take ten times as long as
+         * the rest of a frame. So the terms are added up relative to the kernel of the nearest
+         * focus. A sum too small for a double becomes a zero with its sign. That is lost only right
+         * on the line where the nearest terms cancel exactly, since foci that do so everywhere are
+         * not in the set.
          */
-        private double farValue(final double x, final double y) {
+        private double relativeSum(final double x, final double y) {
             int nearest = -1;
             for (int index = 0; index < foci.size(); index++) {
                 if (foci.isActive(index) && (nearest < 0
