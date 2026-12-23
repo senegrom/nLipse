@@ -85,11 +85,11 @@ public final class PlotController implements AutoCloseable {
         /**
          * The request after an exact full render. A fit is an explicit choice
          * and becomes the request. A clamp refits levels that miss the field
-         * altogether. If they have never met it, as the stock levels in the
-         * stock view or those of a loaded setup, that fit is the only range the
-         * user has seen. It becomes the request too, or the next pan or zoom
-         * would jump to levels nobody chose in this view. A range that has been
-         * on screen stays the request, so it returns when the view returns.
+         * altogether. If they have never met it, as can happen in a setup just
+         * opened, that fit is the only range the user has seen. It becomes the
+         * request too, or the next pan or zoom would jump to levels nobody chose
+         * in this view. A range that has been on screen stays the request, so it
+         * returns when the view returns.
          */
         LevelRequest after(final RangeAdjustment adjustment, final RangeResolution resolution) {
             if (adjustment == RangeAdjustment.AUTO_FIT
@@ -97,6 +97,47 @@ public final class PlotController implements AutoCloseable {
                 return new LevelRequest(resolution.levelMin(), resolution.levelMax(), true);
             }
             return new LevelRequest(minimum, maximum, met || resolution.requestMet());
+        }
+    }
+
+    /**
+     * The view the user last asked for; the model holds its display on the canvas as it is
+     * now. A configured view is a region to be seen, as large as the canvas allows. One that
+     * was zoomed or panned to keeps its scale and centre when the window is resized.
+     *
+     * @param width width of the canvas on which it was zoomed or panned to, 0 if configured
+     * @param height height of that canvas, 0 if configured
+     */
+    record ViewRequest(Viewport viewport, int width, int height) {
+        static ViewRequest configured(final Viewport viewport) {
+            return new ViewRequest(viewport, 0, 0);
+        }
+
+        boolean isConfigured() {
+            return width == 0;
+        }
+
+        /** What a canvas shows of it, one unit equally long in both directions. */
+        Viewport on(final int canvasWidth, final int canvasHeight) {
+            return isConfigured() ? viewport.withEqualSteps(canvasWidth, canvasHeight)
+                    : viewport.resized(width, height, canvasWidth, canvasHeight);
+        }
+
+        /**
+         * The request after zooming on a canvas. Rounding puts a view of a few units in the
+         * last place out of shape. The way back out would keep that shape, so every zoom
+         * makes the steps equal again.
+         */
+        ViewRequest zoomed(final double pixelX, final double pixelY,
+                final int canvasWidth, final int canvasHeight, final double scale) {
+            return new ViewRequest(on(canvasWidth, canvasHeight)
+                    .zoomAtPixel(pixelX, pixelY, canvasWidth, canvasHeight, scale)
+                    .withEqualSteps(canvasWidth, canvasHeight), canvasWidth, canvasHeight);
+        }
+
+        /** The request after a pan on the canvas that this view belongs to. */
+        ViewRequest panned(final double dxPixels, final double dyPixels) {
+            return new ViewRequest(viewport.panPixels(dxPixels, dyPixels, width, height), width, height);
         }
     }
 
@@ -117,8 +158,9 @@ public final class PlotController implements AutoCloseable {
     private double sampledMin;
     private double sampledMax;
     private boolean sampledRangeApproximate;
-    private RangeAdjustment pendingRangeAdjustment = RangeAdjustment.CLAMP;
+    private RangeAdjustment pendingRangeAdjustment;
     private LevelRequest levelRequest;
+    private ViewRequest viewRequest;
     private DistanceField cursorField;
     /** Format of an accepted export still being rendered or written, else null. */
     private String activeExport;
@@ -129,7 +171,7 @@ public final class PlotController implements AutoCloseable {
     private boolean panning;
     private int panStartX;
     private int panStartY;
-    private Viewport panStartViewport;
+    private ViewRequest panStartView;
 
     public PlotController(final PlotModel model, final PlotWindow view,
             final PlotRenderer renderer, final AsyncRenderService renderService) {
@@ -141,16 +183,7 @@ public final class PlotController implements AutoCloseable {
         this.renderer = renderer;
         this.renderService = renderService;
         cursorService = new AsyncCursorService();
-        fullMin = Math.min(0, model.getDistanceMin());
-        fullMax = initialFullMaximum(fullMin, model.getDistanceMax());
-        sampledMin = fullMin;
-        sampledMax = fullMax;
-        rememberRequestedRange();
-        // A clamp keeps levels that meet the field anywhere, and beside a pole the
-        // stock levels always do. Nobody chose those, so fit them instead.
-        if (stockLevels() && model.getCurveType().hasPole(model.getFociCopy())) {
-            pendingRangeAdjustment = RangeAdjustment.AUTO_FIT;
-        }
+        startFromSetup();
         refreshCursorField();
 
         previewTimer = new Timer(40, event -> submit(RenderQuality.PREVIEW));
@@ -220,7 +253,8 @@ public final class PlotController implements AutoCloseable {
                         "Focus limit", JOptionPane.INFORMATION_MESSAGE);
                 return;
             }
-            final Viewport viewport = model.getViewport();
+            // The view shown has the same centre, but for the rounding of its wider bounds
+            final Viewport viewport = viewRequest.viewport();
             model.addFocus(new Focus(
                     ScalarRanges.interpolate(viewport.xMin(), viewport.xMax(), 0.5),
                     ScalarRanges.interpolate(viewport.yMin(), viewport.yMax(), 0.5), 1));
@@ -243,6 +277,7 @@ public final class PlotController implements AutoCloseable {
             }
             invalidateCursorInfo();
             model.resetViewport();
+            viewRequest = ViewRequest.configured(model.getViewport());
             markRangeAdjustment(RangeAdjustment.CLAMP);
             requestFullRender();
         });
@@ -291,6 +326,7 @@ public final class PlotController implements AutoCloseable {
             @Override
             public void componentResized(final ComponentEvent event) {
                 if (canvas.isShowing() && !panning) {
+                    showRequestedView();
                     invalidateCursorInfo();
                     requestInteractiveRender();
                 }
@@ -309,7 +345,9 @@ public final class PlotController implements AutoCloseable {
                     panning = true;
                     panStartX = event.getX();
                     panStartY = event.getY();
-                    panStartViewport = model.getViewport();
+                    showRequestedView();
+                    panStartView = new ViewRequest(model.getViewport(),
+                            canvas.getWidth(), canvas.getHeight());
                     previewTimer.stop();
                     fullTimer.stop();
                     renderService.cancel();
@@ -347,7 +385,7 @@ public final class PlotController implements AutoCloseable {
             public void mouseReleased(final MouseEvent event) {
                 if (panning) {
                     panning = false;
-                    panStartViewport = null;
+                    panStartView = null;
                     canvas.commitPanPreview();
                     previewTimer.stop();
                     fullTimer.stop();
@@ -372,13 +410,12 @@ public final class PlotController implements AutoCloseable {
 
             @Override
             public void mouseDragged(final MouseEvent event) {
-                if (panning && panStartViewport != null
+                if (panning && panStartView != null
                         && canvas.getWidth() >= 2 && canvas.getHeight() >= 2) {
                     final int offsetX = event.getX() - panStartX;
                     final int offsetY = event.getY() - panStartY;
-                    model.setViewport(panStartViewport.panPixels(offsetX, offsetY,
-                            canvas.getWidth(), canvas.getHeight()));
-                    markRangeAdjustment(RangeAdjustment.CLAMP);
+                    viewRequest = panStartView.panned(offsetX, offsetY);
+                    showRequestedView();
                     if (canvas.isPanPreviewActive()) {
                         canvas.updatePanPreview(offsetX, offsetY);
                     } else {
@@ -506,9 +543,22 @@ public final class PlotController implements AutoCloseable {
         }
     }
 
+    /**
+     * The plot as it is saved. An untouched view is saved as it was configured, or it would
+     * grow with every window of another shape that the setup is opened in.
+     */
+    PlotSnapshot setup() {
+        final PlotSnapshot shown = model.snapshot();
+        return new PlotSnapshot(shown.curveType(), shown.familyParameter(), shown.foci(),
+                shown.distanceMin(), shown.distanceMax(), shown.curveCount(),
+                viewRequest.isConfigured() ? viewRequest.viewport() : shown.viewport(),
+                shown.showBackground(), shown.showExtrema(), shown.antiAlias(),
+                shown.logSpacing(), shown.showLegend(), shown.selectedFocusIndex());
+    }
+
     private void saveLastSession() {
         try {
-            PlotConfigIO.save(PlotConfigIO.lastSessionFile(), model.snapshot());
+            PlotConfigIO.save(PlotConfigIO.lastSessionFile(), setup());
         } catch (final IOException | RuntimeException failed) {
             // Last-session persistence is best-effort; never block closing.
             System.err.println("Could not save the last session: " + failed.getMessage());
@@ -530,7 +580,7 @@ public final class PlotController implements AutoCloseable {
             return;
         }
         try {
-            PlotConfigIO.save(target.orElseThrow(), model.snapshot());
+            PlotConfigIO.save(target.orElseThrow(), setup());
         } catch (final IOException failed) {
             JOptionPane.showMessageDialog(view, failed.getMessage(), "Save failed",
                     JOptionPane.ERROR_MESSAGE);
@@ -555,6 +605,11 @@ public final class PlotController implements AutoCloseable {
                     JOptionPane.ERROR_MESSAGE);
             return;
         }
+        applySetup(config);
+    }
+
+    /** Replaces the whole plot by a loaded setup. */
+    void applySetup(final PlotConfig config) {
         renderService.cancel();
         model.apply(config);
         suppressControls = true;
@@ -562,7 +617,7 @@ public final class PlotController implements AutoCloseable {
         suppressControls = false;
         refreshCursorField();
         syncTableFromModel();
-        resetRangeStateAfterLoad();
+        startFromSetup();
         syncSlidersFromModel();
         requestFullRender();
     }
@@ -594,6 +649,8 @@ public final class PlotController implements AutoCloseable {
         if (!commitPendingEdits()) {
             return;
         }
+        // The canvas may have a new size already, and the event that says so still be waiting
+        showRequestedView();
         if (pendingRangeAdjustment != RangeAdjustment.NONE) {
             requestFullRender(true);
             JOptionPane.showMessageDialog(view,
@@ -609,6 +666,8 @@ public final class PlotController implements AutoCloseable {
                     "Export " + format, JOptionPane.INFORMATION_MESSAGE);
             return;
         }
+        // The view belongs to this canvas size, which may change while the chooser is open
+        final PlotSnapshot snapshot = model.snapshot();
 
         final JFileChooser chooser = new JFileChooser();
         chooser.setDialogTitle(dialogTitle);
@@ -624,7 +683,7 @@ public final class PlotController implements AutoCloseable {
         // Until the service accepts it, a failing export has no state to settle
         final RenderRequest request;
         try {
-            request = new RenderRequest(model.snapshot(), width, height, RenderQuality.FULL);
+            request = new RenderRequest(snapshot, width, height, RenderQuality.FULL);
         } catch (final IllegalArgumentException tooLarge) {
             showExportError(format, tooLarge);
             return;
@@ -755,17 +814,18 @@ public final class PlotController implements AutoCloseable {
     }
 
     private void zoom(final MouseWheelEvent event) {
-        final PlotCanvas canvas = view.canvas;
-        if (canvas.getWidth() < 2 || canvas.getHeight() < 2) {
+        final int width = view.canvas.getWidth();
+        final int height = view.canvas.getHeight();
+        if (width < 2 || height < 2) {
             return;
         }
         final double scale = Math.pow(ZOOM_STEP, -event.getPreciseWheelRotation());
-        if (!Double.isFinite(scale) || scale <= 0) {
+        // An event without a rotation must not turn the configured view into a chosen one
+        if (!Double.isFinite(scale) || scale <= 0 || scale == 1) {
             return;
         }
-        model.setViewport(model.getViewport().zoomAtPixel(event.getX(), event.getY(),
-                canvas.getWidth(), canvas.getHeight(), scale));
-        markRangeAdjustment(RangeAdjustment.CLAMP);
+        viewRequest = viewRequest.zoomed(event.getX(), event.getY(), width, height, scale);
+        showRequestedView();
         requestInteractiveRender();
         updateCursorInfo(event.getX(), event.getY());
     }
@@ -941,6 +1001,22 @@ public final class PlotController implements AutoCloseable {
         }
     }
 
+    /** Fits the requested view to the canvas as it is now; another view may reach other levels. */
+    private void showRequestedView() {
+        final int width = view.canvas.getWidth();
+        final int height = view.canvas.getHeight();
+        if (width < 2 || height < 2) {
+            return;
+        }
+        final Viewport shown = viewRequest.on(width, height);
+        // Compared by their samples: in a view of a few units in the last place a short pan
+        // moves those, and its bounds still round to the same numbers
+        if (!shown.hasSameSamplingGrid(model.getViewport(), width, height)) {
+            model.setViewport(shown);
+            markRangeAdjustment(RangeAdjustment.CLAMP);
+        }
+    }
+
     private void requestInteractiveRender() {
         // A full render of the state before this change must not settle the level
         // range any more, even if its callback is already queued for Swing. A
@@ -973,6 +1049,7 @@ public final class PlotController implements AutoCloseable {
         if (width < 2 || height < 2 || !view.isDisplayable()) {
             return;
         }
+        showRequestedView();
         final RenderRequest request;
         try {
             final RenderRequest plain = new RenderRequest(model.snapshot(), width, height, quality);
@@ -1138,25 +1215,24 @@ public final class PlotController implements AutoCloseable {
         return Math.max(expanded, levelMaximum);
     }
 
-    private void resetRangeStateAfterLoad() {
+    /** The view and the levels of the setup the model has just been given are what the user asks for. */
+    private void startFromSetup() {
+        viewRequest = ViewRequest.configured(model.getViewport());
+        levelRequest = new LevelRequest(model.getDistanceMin(), model.getDistanceMax(), false);
         fullMin = Math.min(0, model.getDistanceMin());
         fullMax = initialFullMaximum(fullMin, model.getDistanceMax());
         sampledMin = Double.NaN;
         sampledMax = Double.NaN;
         sampledRangeApproximate = true;
-        pendingRangeAdjustment = RangeAdjustment.NONE;
-        rememberRequestedRange();
+        // A clamp keeps levels that meet the field anywhere, if only in a corner of the
+        // view. Nobody chose the stock levels, so fit them instead.
+        pendingRangeAdjustment = stockLevels() ? RangeAdjustment.AUTO_FIT : RangeAdjustment.CLAMP;
     }
 
     private boolean stockLevels() {
         final PlotConfig stock = PlotConfig.defaults();
         return model.getDistanceMin() == stock.distanceMin()
                 && model.getDistanceMax() == stock.distanceMax();
-    }
-
-    /** The model's levels, set at the start or by a load, become the range later clamps start from. */
-    private void rememberRequestedRange() {
-        levelRequest = new LevelRequest(model.getDistanceMin(), model.getDistanceMax(), false);
     }
 
     private void markRangeAdjustment(final RangeAdjustment adjustment) {

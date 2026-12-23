@@ -27,7 +27,6 @@ final class PlotCanvas extends JComponent {
 
     PlotCanvas() {
         setOpaque(true);
-        setBackground(Color.WHITE);
         setFocusable(true);
         setPreferredSize(new Dimension(760, 760));
         setMinimumSize(new Dimension(240, 240));
@@ -141,17 +140,18 @@ final class PlotCanvas extends JComponent {
 
     private void drawDisplayedPlot(final Graphics2D graphics,
             final BufferedImage displayed) {
-        graphics.setColor(displayed == null || panPreview
-                ? UNCOMPUTED_BACKGROUND : getBackground());
+        graphics.setColor(UNCOMPUTED_BACKGROUND);
         graphics.fillRect(0, 0, getWidth(), getHeight());
         if (displayed == null) {
             return;
         }
         graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
                 RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-        final int offsetX = panPreview ? panOffsetX : 0;
-        final int offsetY = panPreview ? panOffsetY : 0;
-        graphics.drawImage(displayed, offsetX, offsetY, getWidth(), getHeight(), null);
+        // The view keeps its centre when the canvas is resized: until the next picture is
+        // drawn, the last one belongs in the middle, and stretching it would distort it
+        final int left = (getWidth() - displayed.getWidth()) / 2 + (panPreview ? panOffsetX : 0);
+        final int top = (getHeight() - displayed.getHeight()) / 2 + (panPreview ? panOffsetY : 0);
+        graphics.drawImage(displayed, left, top, null);
     }
 
     private void drawCentredMessage(final Graphics2D g, final String text) {

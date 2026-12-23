@@ -4,6 +4,7 @@ import java.util.Random;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -312,6 +313,96 @@ class ViewportTest {
                 assertTrue(viewport.pixelY(beforeY, height) > height - 1.0);
             }
         }
+    }
+
+    /** The view was laid over the canvas whatever its shape: on a wide one circles came out as wide ellipses. */
+    @Test
+    void equalStepsShowMoreInTheDirectionWithRoomToSpare() {
+        final Viewport square = new Viewport(-3, 3, -2, 4);
+
+        final Viewport wide = square.withEqualSteps(2155, 1369);
+        assertEquals(-2, wide.yMin());
+        assertEquals(4, wide.yMax());
+        assertEquals(-3 * 2154 / 1368.0, wide.xMin(), EPSILON);
+        assertEquals(3 * 2154 / 1368.0, wide.xMax(), EPSILON);
+        assertRound(wide, 2155, 1369);
+
+        final Viewport high = square.withEqualSteps(300, 1000);
+        assertEquals(-3, high.xMin());
+        assertEquals(3, high.xMax());
+        assertEquals(1, (high.yMin() + high.yMax()) / 2, EPSILON);
+        assertRound(high, 300, 1000);
+    }
+
+    /** A circle is as many pixels wide as it is high. */
+    private static void assertRound(final Viewport viewport, final int width, final int height) {
+        assertEquals(viewport.pixelX(1.5, width) - viewport.pixelX(-0.5, width),
+                viewport.pixelY(-0.5, height) - viewport.pixelY(1.5, height), 1e-9);
+    }
+
+    @Test
+    void aViewWithEqualStepsKeepsItsSamplingLattice() {
+        final Viewport fitted = new Viewport(-3.7, 5.2, -2.4, 4.9).withEqualSteps(257, 193);
+        assertSame(fitted, fitted.withEqualSteps(257, 193));
+
+        final Viewport panned = fitted.panPixels(37, -19, 257, 193);
+        assertSame(panned, panned.withEqualSteps(257, 193));
+        assertEquals(-37, panned.withEqualSteps(257, 193).samplingLattice(257, 193).offsetX());
+    }
+
+    @Test
+    void equalStepsNeverHideAnythingOfExtremeViews() {
+        final Random random = new Random(0x5CA1E5L);
+        int extended = 0;
+        for (int iteration = 0; iteration < 20_000; iteration++) {
+            final double x = finiteExponentBiased(random);
+            final double y = finiteExponentBiased(random);
+            final double xEnd = iteration % 2 == 0 ? finiteExponentBiased(random) : Math.nextUp(x);
+            final double yEnd = iteration % 4 < 2 ? finiteExponentBiased(random) : Math.nextUp(y);
+            if (x == xEnd || y == yEnd) {
+                continue;
+            }
+            final Viewport viewport = new Viewport(Math.min(x, xEnd), Math.max(x, xEnd),
+                    Math.min(y, yEnd), Math.max(y, yEnd));
+            final int width = 2 + random.nextInt(3_000);
+            final int height = 2 + random.nextInt(3_000);
+            final Viewport equal = viewport.withEqualSteps(width, height);
+            assertTrue(equal.xMin() <= viewport.xMin() && equal.xMax() >= viewport.xMax()
+                    && equal.yMin() <= viewport.yMin() && equal.yMax() >= viewport.yMax(),
+                    viewport + " became " + equal);
+            if (equal != viewport) {
+                extended++;
+                final double halfWidth = equal.xMax() / 2 - equal.xMin() / 2;
+                final double halfHeight = equal.yMax() / 2 - equal.yMin() / 2;
+                final double aspect = (width - 1.0) / (height - 1.0);
+                final double rounding = Math.ulp(Math.max(Math.abs(equal.xMin()), Math.abs(equal.xMax())))
+                        + Math.ulp(Math.max(Math.abs(equal.yMin()), Math.abs(equal.yMax()))) * aspect;
+                assertEquals(halfWidth, halfHeight * aspect, rounding + 4 * Math.ulp(halfWidth),
+                        viewport + " became " + equal + " on " + width + "x" + height);
+            }
+        }
+        assertTrue(extended > 10_000, "only " + extended + " views were extended");
+
+        final Viewport everything = new Viewport(-Double.MAX_VALUE, Double.MAX_VALUE,
+                -Double.MAX_VALUE, Double.MAX_VALUE);
+        assertSame(everything, everything.withEqualSteps(400, 300), "nothing wider is finite");
+    }
+
+    @Test
+    void aResizedCanvasKeepsTheScaleAndTheCentre() {
+        final Viewport viewport = new Viewport(-3, 5, -2, 4).panPixels(3, 7, 401, 301);
+        assertSame(viewport, viewport.resized(401, 301, 401, 301));
+
+        final Viewport larger = viewport.resized(401, 301, 1000, 802);
+        assertEquals(viewport.xMin() + viewport.xMax(), larger.xMin() + larger.xMax(), EPSILON);
+        assertEquals(viewport.yMin() + viewport.yMax(), larger.yMin() + larger.yMax(), EPSILON);
+        assertEquals(8 / 400.0, (larger.xMax() - larger.xMin()) / 999, EPSILON);
+        assertEquals(6 / 300.0, (larger.yMax() - larger.yMin()) / 801, EPSILON);
+
+        final Viewport lower = viewport.resized(401, 301, 401, 100);
+        assertEquals(viewport.xMin(), lower.xMin());
+        assertEquals(viewport.xMax(), lower.xMax());
+        assertEquals(6 / 300.0, (lower.yMax() - lower.yMin()) / 99, EPSILON);
     }
 
     private static double finiteExponentBiased(final Random random) {

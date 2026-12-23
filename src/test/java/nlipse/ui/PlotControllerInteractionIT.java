@@ -4,13 +4,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.Frame;
+import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.swing.JDialog;
 import javax.swing.SwingUtilities;
+import javax.swing.Timer;
 import nlipse.model.CurveType;
 import nlipse.model.Focus;
 import nlipse.model.PlotConfig;
@@ -59,20 +62,18 @@ class PlotControllerInteractionIT {
     }
 
     /**
-     * The stock levels miss the field in the stock view, so the first render
-     * fits them to it. Zooming out one notch then went back to the levels nobody
-     * had seen, and the contours were gone but for the corners.
+     * The first render fits the stock levels to the field. Zooming out one notch
+     * then went back to the levels nobody had seen, and the contours were gone but
+     * for the corners.
      */
     @Test
     void theFirstZoomKeepsTheLevelsFittedAtTheStart() throws Exception {
-        withPlot(PlotConfig.defaults(), (model, view, fullRenders) -> {
+        withPlot(PlotConfig.defaults(), (model, view, controller, fullRenders) -> {
             final List<Double> fitted = levels(model);
-            assertTrue(fitted.get(1) < PlotConfig.defaults().distanceMin(), "not fitted: " + fitted);
+            assertTrue(fitted.get(0) < PlotConfig.defaults().distanceMin(), "not fitted: " + fitted);
 
             final int before = fullRenders.get();
-            SwingUtilities.invokeAndWait(() -> view.canvas.dispatchEvent(new MouseWheelEvent(view.canvas,
-                    MouseEvent.MOUSE_WHEEL, System.currentTimeMillis(), 0, 300, 300, 0, false,
-                    MouseWheelEvent.WHEEL_UNIT_SCROLL, 3, 1)));
+            SwingUtilities.invokeAndWait(() -> wheel(view, 300, 300, 1));
             awaitFullRender(fullRenders, before);
             assertEquals(fitted, levels(model));
         });
@@ -90,11 +91,11 @@ class PlotControllerInteractionIT {
                 CurveType.POTENTIAL.defaultParameter(), stock.foci(), stock.distanceMin(),
                 stock.distanceMax(), stock.curveCount(), stock.viewport(), stock.showBackground(),
                 stock.showExtrema(), stock.antiAlias(), false, stock.showLegend());
-        withPlot(potential, (model, view, fullRenders) -> {
+        withPlot(potential, (model, view, controller, fullRenders) -> {
             final List<Double> opened = levels(model);
             assertTrue(opened.get(0) < 2 && opened.get(1) < 20, "levels at the start: " + opened);
         });
-        withPlot(stock, (model, view, fullRenders) -> {
+        withPlot(stock, (model, view, controller, fullRenders) -> {
             final int before = fullRenders.get();
             SwingUtilities.invokeAndWait(() -> view.curveType.setSelectedItem(CurveType.POTENTIAL));
             awaitFullRender(fullRenders, before);
@@ -109,7 +110,7 @@ class PlotControllerInteractionIT {
      */
     @Test
     void aDragShowsLivePreviews() throws Exception {
-        withPlot(PlotConfig.defaults(), 30, (model, view, fullRenders) -> {
+        withPlot(PlotConfig.defaults(), 30, (model, view, controller, fullRenders) -> {
             final AtomicInteger previews = new AtomicInteger();
             final int[] start = new int[2];
             SwingUtilities.invokeAndWait(() -> {
@@ -138,9 +139,228 @@ class PlotControllerInteractionIT {
         });
     }
 
+    /**
+     * The view was laid over the canvas whatever its shape: in the maximised window the
+     * stock view drew circles 1.57 times as wide as high.
+     */
+    @Test
+    void oneUnitIsEquallyLongInBothDirections() throws Exception {
+        final Viewport region = PlotConfig.defaults().viewport();
+        withPlot(PlotConfig.defaults(), (model, view, controller, fullRenders) -> {
+            assertFits(region, model, view);
+            step(fullRenders, () -> view.setSize(760, 900));
+            assertFits(region, model, view);
+            step(fullRenders, () -> view.setSize(1300, 560));
+            assertFits(region, model, view);
+
+            step(fullRenders, () -> wheel(view, 100, 150, -3));
+            assertRound(model, view);
+            step(fullRenders, () -> pan(view, 60, -30));
+            assertRound(model, view);
+            step(fullRenders, () -> view.resetView.doClick());
+            assertFits(region, model, view);
+        });
+    }
+
+    /** After a zoom the window's edge moves over the plot; the plot itself stays where it is. */
+    @Test
+    void resizingAfterAZoomKeepsTheScaleAndTheCentre() throws Exception {
+        withPlot(PlotConfig.defaults(), (model, view, controller, fullRenders) -> {
+            step(fullRenders, () -> wheel(view, 100, 150, -3));
+            final Viewport zoomed = model.getViewport();
+            final double step = (zoomed.xMax() - zoomed.xMin()) / (view.canvas.getWidth() - 1);
+
+            step(fullRenders, () -> view.setSize(760, 900));
+            final Viewport narrow = model.getViewport();
+            assertRound(model, view);
+            assertEquals(step, (narrow.xMax() - narrow.xMin()) / (view.canvas.getWidth() - 1), 1e-12);
+            assertEquals(zoomed.xMin() + zoomed.xMax(), narrow.xMin() + narrow.xMax(), 1e-12);
+            assertEquals(zoomed.yMin() + zoomed.yMax(), narrow.yMin() + narrow.yMax(), 1e-12);
+
+            step(fullRenders, () -> view.setSize(1000, 700));
+            assertEquals(zoomed, model.getViewport(), "back at the old size");
+        });
+    }
+
+    /**
+     * Some 200 wheel notches in, a short pan moves the samples but not the bounds, which round
+     * to the same numbers. It has to count all the same, or only long strokes move the plot.
+     */
+    @Test
+    void shortPansAddUpInADeepView() throws Exception {
+        final double unit = Math.ulp(1.0);
+        final Viewport deep = new Viewport(1, 1 + 40 * unit, 1, 1 + 40 * unit);
+        withPlot(config(CurveType.LIPSE, 14.5, 45, 12, deep), (model, view, controller, fullRenders) -> {
+            final Viewport before = model.getViewport();
+            step(fullRenders, () -> {
+                for (int stroke = 0; stroke < 100; stroke++) {
+                    pan(view, 1, 0);
+                }
+            });
+            final double pixel = (before.xMax() - before.xMin()) / (view.canvas.getWidth() - 1);
+            assertEquals(100, (before.xMin() - model.getViewport().xMin()) / pixel, 20, "pixels moved");
+        });
+    }
+
+    /** Asked for before the canvas has told its new size, an export must not take the view of the old one. */
+    @Test
+    void anExportFitsTheViewToTheCanvasAsItIs() throws Exception {
+        withPlot(PlotConfig.defaults(), (model, view, controller, fullRenders) -> {
+            final String[] answer = new String[1];
+            step(fullRenders, () -> {
+                view.setSize(1300, 560);
+                view.validate();
+                answer[0] = dialogAfter(view.exportSvg::doClick);
+                assertRound(model, view);
+            });
+            assertEquals("Export not ready", answer[0]);
+        });
+    }
+
+    /** A wider window shows more of the field, and more of the levels that were asked for. */
+    @Test
+    void levelsFollowAViewThatGrowsWithTheWindow() throws Exception {
+        final PlotConfig stock = PlotConfig.defaults();
+        final PlotConfig wide = new PlotConfig(stock.curveType(), stock.familyParameter(), stock.foci(),
+                8, 100, stock.curveCount(), stock.viewport(), stock.showBackground(), stock.showExtrema(),
+                stock.antiAlias(), stock.logSpacing(), stock.showLegend());
+        withPlot(wide, (model, view, controller, fullRenders) -> {
+            final List<Double> before = levels(model);
+            step(fullRenders, () -> view.setSize(1300, 560));
+            final List<Double> after = levels(model);
+            assertEquals(8, after.get(0));
+            assertTrue(after.get(1) > before.get(1) + 2, before + " became " + after);
+        });
+    }
+
+    /** Saved as shown, the view would grow with every window of another shape. */
+    @Test
+    void anUntouchedViewIsSavedAsItWasConfigured() throws Exception {
+        final Viewport region = PlotConfig.defaults().viewport();
+        withPlot(PlotConfig.defaults(), (model, view, controller, fullRenders) -> {
+            step(fullRenders, () -> view.setSize(760, 900));
+            assertEquals(region, controller.setup().viewport());
+            SwingUtilities.invokeAndWait(() -> wheel(view, 100, 150, 0));
+            assertEquals(region, controller.setup().viewport(), "after a wheel event without a rotation");
+            step(fullRenders, () -> wheel(view, 100, 150, 1));
+            assertEquals(model.getViewport(), controller.setup().viewport());
+            step(fullRenders, () -> view.resetView.doClick());
+            assertEquals(region, controller.setup().viewport());
+        });
+    }
+
+    /** The centre of the view shown is off by the rounding of its wider bounds: 1.2000000000000002. */
+    @Test
+    void addPutsTheFocusInTheCentreOfTheConfiguredRegion() throws Exception {
+        final PlotConfig stock = PlotConfig.defaults();
+        final PlotConfig high = new PlotConfig(stock.curveType(), stock.familyParameter(), stock.foci(),
+                stock.distanceMin(), stock.distanceMax(), stock.curveCount(), new Viewport(0.7, 1.7, -8, 0.1),
+                stock.showBackground(), stock.showExtrema(), stock.antiAlias(), stock.logSpacing(), stock.showLegend());
+        withPlot(high, (model, view, controller, fullRenders) -> {
+            step(fullRenders, () -> view.addFocus.doClick());
+            assertEquals(new Focus(1.2, -3.95, 1), model.getFocus(stock.foci().size()));
+        });
+    }
+
+    /**
+     * Nobody chose the stock levels, but they were fitted only where they missed the field
+     * or beside a pole. In a view of 20 by 20 the n-ellipse had no contours in the middle,
+     * the power mean none but in one corner.
+     */
+    @Test
+    void theStockLevelsAreFittedInEveryView() throws Exception {
+        final PlotConfig stock = PlotConfig.defaults();
+        for (final CurveType type : List.of(CurveType.LIPSE, CurveType.POWER_MEAN)) {
+            final PlotConfig wide = new PlotConfig(type, type.defaultParameter(), stock.foci(),
+                    stock.distanceMin(), stock.distanceMax(), stock.curveCount(),
+                    new Viewport(-10, 10, -10, 10), stock.showBackground(), stock.showExtrema(),
+                    stock.antiAlias(), stock.logSpacing(), stock.showLegend());
+            withPlot(wide, (model, view, controller, fullRenders) -> {
+                final List<Double> opened = levels(model);
+                step(fullRenders, () -> view.fitDistance.doClick());
+                assertEquals(levels(model), opened, type + " did not open fitted");
+
+                // A setup from a file opens like one from the dialog
+                step(fullRenders, () -> wheel(view, 100, 150, -4));
+                step(fullRenders, () -> controller.applySetup(wide));
+                assertFits(wide.viewport(), model, view);
+                assertEquals(opened, levels(model), type + " was not fitted after a load");
+            });
+        }
+    }
+
+    /** The labels showed a guess from the stock levels as the field's range until the first picture came. */
+    @Test
+    void theLevelLabelsDoNotInventAField() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            final PlotModel model = new PlotModel(PlotConfig.defaults());
+            final PlotWindow view = new PlotWindow(model.snapshot(), "labels");
+            final PlotRenderer renderer = new PlotRenderer();
+            final PlotController controller = new PlotController(model, view, renderer,
+                    new AsyncRenderService(renderer));
+            try {
+                assertTrue(view.distanceMinLabel.getText().contains("unavailable"), view.distanceMinLabel.getText());
+                assertTrue(view.distanceMaxLabel.getText().contains("unavailable"), view.distanceMaxLabel.getText());
+            } finally {
+                controller.close();
+                view.dispose();
+            }
+        });
+    }
+
+    /** One unit is as many pixels wide as it is high. */
+    private static void assertRound(final PlotModel model, final PlotWindow view) {
+        final Viewport shown = model.getViewport();
+        assertEquals(1, (shown.xMax() - shown.xMin()) / (view.canvas.getWidth() - 1)
+                / ((shown.yMax() - shown.yMin()) / (view.canvas.getHeight() - 1)), 1e-12, shown.toString());
+    }
+
+    /** The whole region is in sight, as large as the canvas allows. */
+    private static void assertFits(final Viewport region, final PlotModel model, final PlotWindow view) {
+        assertRound(model, view);
+        final Viewport shown = model.getViewport();
+        assertTrue(shown.xMin() <= region.xMin() && shown.xMax() >= region.xMax()
+                && shown.yMin() <= region.yMin() && shown.yMax() >= region.yMax(), shown.toString());
+        assertTrue(shown.xMin() == region.xMin() && shown.xMax() == region.xMax()
+                || shown.yMin() == region.yMin() && shown.yMax() == region.yMax(), shown.toString());
+    }
+
+    /** The title of the modal dialog that an action on the event thread opens. It is closed at once. */
+    private static String dialogAfter(final Runnable action) {
+        final String[] title = new String[1];
+        final Timer closing = new Timer(50, event -> {
+            for (final Window window : Window.getWindows()) {
+                if (window instanceof JDialog dialog && dialog.isShowing()) {
+                    title[0] = dialog.getTitle();
+                    dialog.dispose();
+                }
+            }
+        });
+        closing.start();
+        action.run();
+        closing.stop();
+        return title[0];
+    }
+
+    private static PlotConfig config(final CurveType type, final double distanceMin,
+            final double distanceMax, final int curveCount, final Viewport viewport) {
+        final PlotConfig stock = PlotConfig.defaults();
+        return new PlotConfig(type, type.defaultParameter(), stock.foci(), distanceMin, distanceMax,
+                curveCount, viewport, stock.showBackground(), stock.showExtrema(), stock.antiAlias(),
+                type.defaultLogSpacing(), stock.showLegend());
+    }
+
+    /** Does something on the event thread and waits for the picture that follows. */
+    private static void step(final AtomicInteger fullRenders, final Runnable action) throws Exception {
+        final int before = fullRenders.get();
+        SwingUtilities.invokeAndWait(action);
+        awaitFullRender(fullRenders, before);
+    }
+
     @FunctionalInterface
     private interface PlotAction {
-        void accept(PlotModel model, PlotWindow view, AtomicInteger fullRenders) throws Exception;
+        void accept(PlotModel model, PlotWindow view, PlotController controller,
+                AtomicInteger fullRenders) throws Exception;
     }
 
     /** Opens a real window on a configuration, waits for its first full render and runs the action. */
@@ -178,7 +398,7 @@ class PlotControllerInteractionIT {
         });
         try {
             awaitFullRender(fullRenders, 0);
-            action.accept(model, view[0], fullRenders);
+            action.accept(model, view[0], controller[0], fullRenders);
         } finally {
             SwingUtilities.invokeAndWait(() -> {
                 controller[0].close();
@@ -210,7 +430,22 @@ class PlotControllerInteractionIT {
     }
 
     private static void mouse(final PlotWindow view, final int id, final int x, final int y) {
+        mouse(view, id, MouseEvent.BUTTON1, x, y);
+    }
+
+    private static void mouse(final PlotWindow view, final int id, final int button, final int x, final int y) {
         view.canvas.dispatchEvent(new MouseEvent(view.canvas, id, System.currentTimeMillis(),
-                InputEvent.BUTTON1_DOWN_MASK, x, y, 1, false, MouseEvent.BUTTON1));
+                InputEvent.getMaskForButton(button), x, y, 1, false, button));
+    }
+
+    private static void pan(final PlotWindow view, final int dx, final int dy) {
+        mouse(view, MouseEvent.MOUSE_PRESSED, MouseEvent.BUTTON2, 200, 200);
+        mouse(view, MouseEvent.MOUSE_DRAGGED, MouseEvent.BUTTON2, 200 + dx, 200 + dy);
+        mouse(view, MouseEvent.MOUSE_RELEASED, MouseEvent.BUTTON2, 200 + dx, 200 + dy);
+    }
+
+    private static void wheel(final PlotWindow view, final int x, final int y, final int notches) {
+        view.canvas.dispatchEvent(new MouseWheelEvent(view.canvas, MouseEvent.MOUSE_WHEEL,
+                System.currentTimeMillis(), 0, x, y, 0, false, MouseWheelEvent.WHEEL_UNIT_SCROLL, 3, notches));
     }
 }

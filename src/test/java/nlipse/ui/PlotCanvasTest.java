@@ -69,6 +69,32 @@ class PlotCanvasTest {
                 committed.getRGB(0, 1));
     }
 
+    /** The last picture was stretched to the new shape until the next one was drawn. */
+    @Test
+    void aResizedCanvasKeepsTheLastPictureInItsMiddle() {
+        final BufferedImage source = new BufferedImage(5, 3, BufferedImage.TYPE_INT_ARGB);
+        for (int x = 0; x < 5; x++) {
+            for (int y = 0; y < 3; y++) {
+                source.setRGB(x, y, x == 1 && y == 1 ? Color.RED.getRGB() : Color.WHITE.getRGB());
+            }
+        }
+        final PlotCanvas canvas = new PlotCanvas();
+        canvas.setSize(5, 3);
+        canvas.setRenderResult(new RenderResult(source, 1, RenderQuality.FULL, Optional.empty(), 1));
+
+        canvas.setSize(11, 5);
+        final BufferedImage wider = paint(canvas);
+        for (int x = 0; x < 11; x++) {
+            for (int y = 0; y < 5; y++) {
+                final Color expected = x < 3 || x > 7 || y < 1 || y > 3 ? PlotCanvas.UNCOMPUTED_BACKGROUND
+                        : x == 4 && y == 2 ? Color.RED : Color.WHITE;
+                assertEquals(expected.getRGB(), wider.getRGB(x, y), x + ", " + y);
+            }
+        }
+        canvas.setSize(3, 3);
+        assertEquals(Color.RED.getRGB(), paint(canvas).getRGB(0, 1));
+    }
+
     @Test
     void emptyCanvasUsesTheUncomputedTint() {
         final PlotCanvas canvas = new PlotCanvas();

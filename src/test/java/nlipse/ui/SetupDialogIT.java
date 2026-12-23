@@ -94,6 +94,25 @@ class SetupDialogIT {
         });
     }
 
+    /**
+     * From the second start on the fields offer the levels of the last session. Another family
+     * kept them, and the plot opened with contours in some corners only.
+     */
+    @Test
+    void pickingAnotherFamilyReturnsToTheStockLevels() throws Exception {
+        withDialog(dialog -> {
+            dialog.distanceMin.setText("5.19");
+            dialog.distanceMax.setText("13.88");
+            dialog.curveType.setSelectedItem(CurveType.LIPSE);
+            assertEquals("5.19", dialog.distanceMin.getText(), "the same family keeps its levels");
+
+            dialog.curveType.setSelectedItem(CurveType.FARTHEST);
+            final PlotConfig stock = PlotConfig.defaults();
+            assertEquals(stock.distanceMin(), Double.parseDouble(dialog.distanceMin.getText()));
+            assertEquals(stock.distanceMax(), Double.parseDouble(dialog.distanceMax.getText()));
+        });
+    }
+
     private static void withDialog(final Consumer<SetupDialog> action) throws Exception {
         final PlotConfig defaults = PlotConfig.defaults();
         withDialog(defaults.curveType(), defaults.familyParameter(), action);

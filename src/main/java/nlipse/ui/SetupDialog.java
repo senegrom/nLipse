@@ -51,8 +51,8 @@ public final class SetupDialog extends JDialog {
         }
     };
     final JTable focusTable = new JTable(focusModel);
-    private final JTextField distanceMin = new JTextField(8);
-    private final JTextField distanceMax = new JTextField(8);
+    final JTextField distanceMin = new JTextField(8);
+    final JTextField distanceMax = new JTextField(8);
     private final JTextField curveCount = new JTextField(4);
     private final JTextField xMin = new JTextField(7);
     private final JTextField xMax = new JTextField(7);
@@ -121,6 +121,8 @@ public final class SetupDialog extends JDialog {
 
         // Picking a family applies its level-spacing default immediately (the
         // main window's type switch does the same); the checkbox stays editable.
+        // Levels chosen for another family's field may miss most of this one's,
+        // so the fields go back to the stock levels, which are fitted when the plot opens.
         curveType.addActionListener(event -> {
             final CurveType selected = (CurveType) curveType.getSelectedItem();
             // The combo also fires when the current family is picked again, which
@@ -128,6 +130,8 @@ public final class SetupDialog extends JDialog {
             if (selected != null && selected != appliedFamily) {
                 appliedFamily = selected;
                 logSpacing.setSelected(selected.defaultLogSpacing());
+                distanceMin.setText(EditableNumbers.format(PlotConfig.defaults().distanceMin()));
+                distanceMax.setText(EditableNumbers.format(PlotConfig.defaults().distanceMax()));
                 familyParameter.setText(selected.usesParameter()
                         ? selected.formatParameter(selected.defaultParameter()) : "not used");
                 updateCurvePresentation(selected, selected.defaultParameter());
@@ -194,6 +198,7 @@ public final class SetupDialog extends JDialog {
         addGrid(viewportPanel, constraints, 1, 1, yMin);
         addGrid(viewportPanel, constraints, 2, 1, new JLabel("to"));
         addGrid(viewportPanel, constraints, 3, 1, yMax);
+        addGrid(viewportPanel, constraints, 4, 0, new JLabel("The plot shows at least this region."));
         form.add(viewportPanel);
         form.add(Box.createVerticalStrut(7));
 

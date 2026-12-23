@@ -214,6 +214,45 @@ public final class Viewport {
                 scaledFrom(centreY, yMax, scale));
     }
 
+    /**
+     * This view with equal pixel steps on a canvas of the given size, so that a circle is
+     * drawn as a circle: the direction with the smaller step shows more, half of it on
+     * either side. It is this view, with its sampling lattice, if the steps are equal
+     * already but for the rounding of the bounds, or if the wider bounds are not finite.
+     */
+    public Viewport withEqualSteps(final int pixelWidth, final int pixelHeight) {
+        requireResolution(pixelWidth);
+        requireResolution(pixelHeight);
+        final double aspect = (pixelWidth - 1.0) / (pixelHeight - 1.0);
+        // Half spans, because a whole one can be too large for a double
+        final double halfWidth = xMax / 2 - xMin / 2;
+        final double halfHeight = yMax / 2 - yMin / 2;
+        final double equalHalfWidth = halfHeight * aspect;
+        final double rounding = Math.ulp(Math.max(Math.abs(xMin), Math.abs(xMax)))
+                + Math.ulp(Math.max(Math.abs(yMin), Math.abs(yMax))) * aspect;
+        if (Math.abs(halfWidth - equalHalfWidth) <= rounding) {
+            return this;
+        }
+        if (halfWidth < equalHalfWidth) {
+            final double centre = ScalarRanges.interpolate(xMin, xMax, 0.5);
+            return transformedOrThis(centre - equalHalfWidth, centre + equalHalfWidth, yMin, yMax);
+        }
+        final double centre = ScalarRanges.interpolate(yMin, yMax, 0.5);
+        return transformedOrThis(xMin, xMax, centre - halfWidth / aspect, centre + halfWidth / aspect);
+    }
+
+    /** This view after its canvas has changed its size: the pixels per unit and the centre stay. */
+    public Viewport resized(final int oldWidth, final int oldHeight,
+            final int newWidth, final int newHeight) {
+        if (newWidth == oldWidth && newHeight == oldHeight) {
+            return this;
+        }
+        final double left = (oldWidth - newWidth) / 2.0;
+        final double top = (oldHeight - newHeight) / 2.0;
+        return transformedOrThis(worldX(left, oldWidth), worldX(oldWidth - 1 - left, oldWidth),
+                worldY(oldHeight - 1 - top, oldHeight), worldY(top, oldHeight));
+    }
+
     SamplingLattice samplingLattice(final int pixelWidth, final int pixelHeight) {
         requireResolution(pixelWidth);
         requireResolution(pixelHeight);

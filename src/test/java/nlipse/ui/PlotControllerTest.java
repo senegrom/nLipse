@@ -11,6 +11,7 @@ import nlipse.geometry.Point2;
 import nlipse.render.FieldExtrema;
 import nlipse.render.RenderQuality;
 import nlipse.render.RenderResult;
+import nlipse.render.Viewport;
 
 class PlotControllerTest {
     private static final FieldExtrema EXTREMA = new FieldExtrema(10, 20,
@@ -221,6 +222,43 @@ class PlotControllerTest {
 
         assertEquals(new PlotController.LevelRequest(10.5, 19.5, true),
                 new PlotController.LevelRequest(12, 18, true).after(PlotController.RangeAdjustment.AUTO_FIT, fit));
+    }
+
+    /** A configured region is fitted into every canvas; a view the user has chosen keeps its scale and centre. */
+    @Test
+    void aViewRequestFollowsTheCanvas() {
+        final PlotController.ViewRequest configured =
+                PlotController.ViewRequest.configured(new Viewport(-3, 3, -3, 3));
+        assertEquals(new Viewport(-6, 6, -3, 3), configured.on(1025, 513));
+        assertEquals(new Viewport(-3, 3, -6, 6), configured.on(513, 1025));
+
+        final PlotController.ViewRequest zoomed = configured.zoomed(512, 256, 1025, 513, 0.5);
+        assertFalse(zoomed.isConfigured());
+        assertEquals(new Viewport(-3, 3, -1.5, 1.5), zoomed.on(1025, 513));
+        assertEquals(new Viewport(-1.5, 1.5, -3, 3), zoomed.on(513, 1025));
+
+        final PlotController.ViewRequest panned = zoomed.panned(128, -64);
+        assertEquals(new Viewport(-3.75, 2.25, -1.875, 1.125), panned.on(1025, 513));
+        assertEquals(new Viewport(-2.25, 0.75, -3.375, 2.625), panned.on(513, 1025));
+    }
+
+    /**
+     * After 230 wheel notches the bounds are a few units in the last place apart, and rounding
+     * has put the view out of shape. It used to keep that shape on the way back out: here
+     * circles were 0.73 times as wide as high.
+     */
+    @Test
+    void aZoomIntoTheLastDigitsAndBackLeavesCirclesRound() {
+        PlotController.ViewRequest request =
+                PlotController.ViewRequest.configured(new Viewport(-3, 3, -3, 3));
+        for (final double scale : new double[]{0.85, 1 / 0.85}) {
+            for (int notch = 0; notch < 230; notch++) {
+                request = request.zoomed(700, 123, 1000, 600, scale);
+            }
+        }
+        final Viewport back = request.on(1000, 600);
+        assertTrue(back.xMax() - back.xMin() > 1, back.toString());
+        assertEquals((back.xMax() - back.xMin()) / 999, (back.yMax() - back.yMin()) / 599, 1e-12);
     }
 
     @Test

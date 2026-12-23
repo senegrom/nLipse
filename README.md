@@ -58,6 +58,8 @@ PowerShell equivalents are available as `scripts/create-aot-cache.ps1` and `scri
 - Edit focus coordinates and weights in the table.
 - Edit the family parameter (`p`, `τ`, or `σ`) in the right-hand panel when enabled.
 
+One unit is equally long in both directions, so a circle looks like one. The plot shows at least the region set in the setup dialog, and more where the window has room to spare.
+
 ## Legend and export
 
 The optional level legend (Display → "Level legend") lists the drawn contour levels with their colours in the top-right corner, highest level first; when more than twelve levels are drawn it shows an even subsample that always includes both endpoints. On a small canvas the row count is reduced automatically, and the legend is omitted rather than clipped if even one row cannot fit. Because the legend is part of the rendered image, PNG exports include it.
@@ -68,7 +70,7 @@ Editable coordinates, weights, viewport bounds and field levels use locale-indep
 
 ## Rendering architecture
 
-Rendering runs on a bounded single-worker scheduler rather than Swing's event-dispatch thread. Interactive edits are latest-wins and use coalesced previews, at most 25 a second, followed by a full-quality render; a preview that has started is finished and shown, so the plot follows a drag. Durable PNG/SVG exports share the same scheduler but are never superseded by later interaction. While middle-dragging, the last completed image is translated immediately; releasing the mouse starts the exact render.
+Rendering runs on a bounded single-worker scheduler rather than Swing's event-dispatch thread. Interactive edits are latest-wins and use coalesced previews, at most 25 a second, followed by a full-quality render; a preview that has started is finished and shown, so the plot follows a drag. Durable PNG/SVG exports share the same scheduler but are never superseded by later interaction. While middle-dragging, the last completed image is translated immediately; releasing the mouse starts the exact render. When the window is resized, that image stays in the middle until the next one is drawn.
 
 Full-resolution field samples are cached in memory-bounded 32×32 world-space tiles. An integer-pixel pan retains a canonical lattice identity consisting of its origin, sample steps and integer indices, so overlapping samples are reused exactly and only newly exposed rows and columns are evaluated. Fractional pans and zooms create a new lattice. Exact viewport grids remain cached separately for fast redraws and coarse previews can be derived from a cached full grid without evaluating the field again.
 
