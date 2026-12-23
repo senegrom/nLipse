@@ -1,6 +1,7 @@
 package nlipse.render;
 
 import java.awt.Color;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.IntStream;
@@ -19,6 +20,7 @@ public final class RenderPackage {
     private final int height;
     private final RenderQuality quality;
     private final double[] levels;
+    private final String levelFormat;
     private final Color[] levelColors;
     private final Optional<FieldExtrema> extrema;
     private final ContourGeometry contours;
@@ -42,6 +44,9 @@ public final class RenderPackage {
         this.width = width;
         this.height = height;
         this.levels = levels.clone();
+        levelFormat = "%." + PlotRenderer.levelDigits(snapshot,
+                extrema.map(FieldExtrema::minimum).orElse(Double.NaN),
+                extrema.map(FieldExtrema::maximum).orElse(Double.NaN)) + "g";
         this.levelColors = levelColors.clone();
         for (final Color color : this.levelColors) {
             Objects.requireNonNull(color, "level color");
@@ -70,6 +75,11 @@ public final class RenderPackage {
 
     public double level(final int index) {
         return levels[index];
+    }
+
+    /** A level as the legends show it. */
+    String levelText(final int index) {
+        return String.format(Locale.ROOT, levelFormat, levels[index]);
     }
 
     public Color levelColor(final int index) {

@@ -38,6 +38,8 @@ public final class SvgPlotWriter {
         appendDescription(svg, completed);
         svg.append("<rect width=\"").append(width).append("\" height=\"").append(height)
                 .append("\" fill=\"#ffffff\"/>\n");
+        // A sample lies in the middle of its pixel, and the frame runs through the outermost ones
+        svg.append("<g transform=\"translate(0.5 0.5)\">\n");
         appendAxes(svg, snapshot.viewport(), width, height);
         appendContours(svg, completed);
         appendFoci(svg, snapshot, width, height);
@@ -51,6 +53,7 @@ public final class SvgPlotWriter {
                         3.5, PlotRenderer.MAX_COLOR);
             });
         }
+        svg.append("</g>\n");
         if (snapshot.showLegend() && completed.levelCount() > 0) {
             appendLegend(svg, completed);
         }
@@ -72,10 +75,8 @@ public final class SvgPlotWriter {
         }
         svg.append("; ").append(snapshot.foci().size()).append(" foci");
         if (completed.levelCount() > 0) {
-            svg.append("; levels ").append(PlotRenderer.formatLevel(completed.level(0)))
-                    .append(" to ")
-                    .append(PlotRenderer.formatLevel(
-                            completed.level(completed.levelCount() - 1)));
+            svg.append("; levels ").append(completed.levelText(0)).append(" to ")
+                    .append(completed.levelText(completed.levelCount() - 1));
         }
         svg.append("</desc>\n");
     }
@@ -165,8 +166,7 @@ public final class SvgPlotWriter {
         }
         int textCharacters = 0;
         for (final int index : indices) {
-            textCharacters = Math.max(textCharacters,
-                    PlotRenderer.formatLevel(completed.level(index)).length());
+            textCharacters = Math.max(textCharacters, completed.levelText(index).length());
         }
         final int padding = 7;
         final int swatchWidth = 18;
@@ -198,7 +198,7 @@ public final class SvgPlotWriter {
                     .append("<text x=\"").append(left + padding + swatchWidth + gap)
                     .append("\" y=\"").append(rowTop + LEGEND_FONT_SIZE)
                     .append("\">")
-                    .append(escape(PlotRenderer.formatLevel(completed.level(levelIndex))))
+                    .append(escape(completed.levelText(levelIndex)))
                     .append("</text>\n");
         }
         svg.append("</g>\n");

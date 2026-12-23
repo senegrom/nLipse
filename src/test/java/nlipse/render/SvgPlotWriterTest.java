@@ -11,6 +11,7 @@ import java.util.List;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Document;
+import org.w3c.dom.Element;
 import nlipse.model.CurveType;
 import nlipse.model.Focus;
 import nlipse.model.PlotSnapshot;
@@ -87,6 +88,25 @@ class SvgPlotWriterTest {
 
         assertEquals(1, document.getElementsByTagName("circle").getLength());
         assertFalse(svg.contains("Infinity"));
+    }
+
+    /** The curves and markers lay half a pixel up and to the left of the frame, and of the PNG. */
+    @Test
+    void thePlotMeetsItsFrame() throws Exception {
+        final PlotSnapshot corner = new PlotSnapshot(
+                CurveType.NEAREST, CurveType.NEAREST.defaultParameter(),
+                List.of(new Focus(1, 1, 1)), 1, 1, 1, new Viewport(1, 3, 1, 3),
+                false, false, true, false, false, -1);
+
+        final Document document = parse(write(corner, 101, 101));
+        final Element focus = (Element) document.getElementsByTagName("circle").item(0);
+        final Element frame = (Element) document.getElementsByTagName("rect").item(1);
+        assertEquals("translate(0.5 0.5)", ((Element) focus.getParentNode()).getAttribute("transform"));
+        assertEquals(focus.getParentNode(), document.getElementsByTagName("path").item(0).getParentNode());
+        assertEquals(Double.parseDouble(frame.getAttribute("x")),
+                Double.parseDouble(focus.getAttribute("cx")) + 0.5);
+        assertEquals(Double.parseDouble(frame.getAttribute("y")) + Double.parseDouble(frame.getAttribute("height")),
+                Double.parseDouble(focus.getAttribute("cy")) + 0.5);
     }
 
     @Test

@@ -56,6 +56,20 @@ class ScalarRangesTest {
     }
 
     @Test
+    void digitsGrowUntilAStepShows() {
+        assertEquals(3, ScalarRanges.significantDigits(12.3, 0.5, 1)); // 12.3 and 12.8
+        assertEquals(8, ScalarRanges.significantDigits(-5.0378697, 3e-7, 4));
+        assertEquals(4, ScalarRanges.significantDigits(12.3, 50, 4));
+        assertEquals(17, ScalarRanges.significantDigits(1, Math.ulp(1.0) / 10, 4));
+
+        // Neither a value of 0 nor a step that is 0 or not finite has a logarithm
+        assertEquals(4, ScalarRanges.significantDigits(0, 1, 4));
+        assertEquals(17, ScalarRanges.significantDigits(1, 0, 4));
+        assertEquals(4, ScalarRanges.significantDigits(0, 0, 4));
+        assertEquals(4, ScalarRanges.significantDigits(1, Double.POSITIVE_INFINITY, 4));
+    }
+
+    @Test
     void normalizesAcrossASpanThatWouldOverflow() {
         final double minimum = -Double.MAX_VALUE;
         final double maximum = Double.MAX_VALUE;

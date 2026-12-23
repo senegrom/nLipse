@@ -164,6 +164,9 @@ public final class PlotController implements AutoCloseable {
     private LevelRequest levelRequest;
     private ViewRequest viewRequest;
     private DistanceField cursorField;
+    /** What the cursor box says before the value, or null while it shows none. */
+    private String cursorPlace;
+    private double cursorValue;
     /** Format of an accepted export still being rendered or written, else null. */
     private String activeExport;
     /** The user chose to close once {@link #activeExport} finishes. */
@@ -824,7 +827,7 @@ public final class PlotController implements AutoCloseable {
         refreshCursorField();
         syncFocusRow(selected);
         markRangeAdjustment(RangeAdjustment.CLAMP);
-        requestFullRender();
+        requestInteractiveRender();
     }
 
     private void zoom(final MouseWheelEvent event) {
@@ -1009,11 +1012,7 @@ public final class PlotController implements AutoCloseable {
         pendingRangeAdjustment = RangeAdjustment.NONE;
         reclampLevels();
         syncSlidersFromModel();
-        if (source.getValueIsAdjusting()) {
-            requestInteractiveRender();
-        } else {
-            requestFullRender();
-        }
+        requestInteractiveRender();
     }
 
     /**
@@ -1323,16 +1322,15 @@ public final class PlotController implements AutoCloseable {
         view.distanceMax.setValue(distanceToSlider(model.getDistanceMax()));
         suppressSliders = false;
         updateDistanceLabels();
+        showCursorValue();
     }
 
     private void updateDistanceLabels() {
         final String fieldLabel = sampledRangeApproximate ? "approx. field" : "field";
-        view.distanceMinLabel.setText(String.format(Locale.ROOT,
-                "Level min: %.5g   (%s min: %s)", model.getDistanceMin(), fieldLabel,
-                formatFieldValue(sampledMin)));
-        view.distanceMaxLabel.setText(String.format(Locale.ROOT,
-                "Level max: %.5g   (%s max: %s)", model.getDistanceMax(), fieldLabel,
-                formatFieldValue(sampledMax)));
+        view.distanceMinLabel.setText("Level min: " + fieldText(model.getDistanceMin(), 1)
+                + "   (" + fieldLabel + " min: " + sampledText(sampledMin) + ')');
+        view.distanceMaxLabel.setText("Level max: " + fieldText(model.getDistanceMax(), 1)
+                + "   (" + fieldLabel + " max: " + sampledText(sampledMax) + ')');
     }
 
     private double sliderToDistance(final int sliderValue) {
@@ -1349,8 +1347,26 @@ public final class PlotController implements AutoCloseable {
         return Math.clamp(value, 0, SLIDER_TICKS);
     }
 
-    private static String formatFieldValue(final double value) {
-        return Double.isFinite(value) ? String.format(Locale.ROOT, "%.5g", value) : "unavailable";
+    private String sampledText(final double value) {
+        return Double.isFinite(value) ? fieldText(value, 1) : "unavailable";
+    }
+
+    /** A value of the field with some digits more than the levels have in the legend. */
+    private String fieldText(final double value, final int moreDigits) {
+        return digitsText(value,
+                Math.min(17, moreDigits
+                        + PlotRenderer.levelDigits(model.snapshot(), sampledMin, sampledMax)));
+    }
+
+    /** A coordinate with the digits it takes to see it change from one pixel to the next. */
+    private static String coordinateText(final double value, final double minimum,
+            final double maximum, final int pixels) {
+        return digitsText(value, ScalarRanges.significantDigits(
+                Math.max(Math.abs(minimum), Math.abs(maximum)), (maximum - minimum) / pixels, 5));
+    }
+
+    private static String digitsText(final double value, final int digits) {
+        return String.format(Locale.ROOT, "%." + digits + "g", value);
     }
 
     private void syncTableFromModel() {
@@ -1380,6 +1396,7 @@ public final class PlotController implements AutoCloseable {
 
     private void invalidateCursorInfo() {
         cursorService.cancel();
+        cursorPlace = null;
         view.cursorInfo.setText("Move over plot for coordinates");
         view.cursorInfo.setToolTipText(null);
     }
@@ -1395,20 +1412,30 @@ public final class PlotController implements AutoCloseable {
         final DistanceField field = cursorField;
         final double x = viewport.worldX(pixelX, width);
         final double y = viewport.worldY(pixelY, height);
-        view.cursorInfo.setText(String.format(Locale.ROOT, "(%.5g, %.5g)   f=…", x, y));
+        final String place = '(' + coordinateText(x, viewport.xMin(), viewport.xMax(), width) + ", "
+                + coordinateText(y, viewport.yMin(), viewport.yMax(), height) + ")   f=";
+        cursorPlace = null;
+        view.cursorInfo.setText(place + '…');
         view.cursorInfo.setToolTipText(null);
         cursorService.submit(field, x, y, value -> {
             if (cursorRequestMatches(field, viewport, width, height)) {
-                view.cursorInfo.setText(String.format(Locale.ROOT,
-                        "(%.5g, %.5g)   f=%.6g", x, y, value));
+                cursorPlace = place;
+                cursorValue = value;
+                showCursorValue();
             }
         }, failure -> {
             if (cursorRequestMatches(field, viewport, width, height)) {
-                view.cursorInfo.setText(String.format(Locale.ROOT,
-                        "(%.5g, %.5g)   f=unavailable", x, y));
+                view.cursorInfo.setText(place + "unavailable");
                 view.cursorInfo.setToolTipText(failure.getMessage());
             }
         });
+    }
+
+    /** The digits depend on the levels, and those follow a zoom while the pointer rests. */
+    private void showCursorValue() {
+        if (cursorPlace != null) {
+            view.cursorInfo.setText(cursorPlace + fieldText(cursorValue, 2));
+        }
     }
 
     private boolean cursorRequestMatches(final DistanceField field, final Viewport viewport,

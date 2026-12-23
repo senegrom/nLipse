@@ -5,6 +5,8 @@ import java.awt.Color;
 import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.Shape;
+import java.awt.geom.Ellipse2D;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
 import java.util.ArrayList;
@@ -127,15 +129,7 @@ public final class PlotRenderer implements RenderEngine {
             graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
                     snapshot.antiAlias() ? RenderingHints.VALUE_ANTIALIAS_ON
                             : RenderingHints.VALUE_ANTIALIAS_OFF);
-            drawFoci(graphics, request);
-            if (snapshot.showExtrema()) {
-                extrema.ifPresent(found -> {
-                    drawMarker(graphics, snapshot.viewport(), request.width(), request.height(),
-                            found.minimumPoint().x(), found.minimumPoint().y(), MIN_COLOR, 7);
-                    drawMarker(graphics, snapshot.viewport(), request.width(), request.height(),
-                            found.maximumPoint().x(), found.maximumPoint().y(), MAX_COLOR, 7);
-                });
-            }
+            drawMarkers(graphics, request, extrema);
             if (snapshot.showLegend() && completed.levelCount() > 0) {
                 drawLegend(graphics, completed);
             }
@@ -520,19 +514,12 @@ public final class PlotRenderer implements RenderEngine {
             }
             final int offset = row * grid.getColumns();
             for (int column = 0; column < grid.getColumns(); column++) {
-                final double value = grid.getValue(column, row);
-                final int paletteIndex;
-                if (range.displayMaximum() > range.displayMinimum()
-                        && Double.isFinite(value)) {
-                    paletteIndex = Math.clamp(
-                            (int) Math.round(ScalarRanges.fraction(value,
-                                    range.displayMinimum(), range.displayMaximum())
-                                    * (PALETTE_SIZE - 1)),
-                            0, PALETTE_SIZE - 1);
-                } else {
-                    paletteIndex = 0;
-                }
-                pixels[offset + column] = BACKGROUND_PALETTE[paletteIndex];
+                // An infinite value has the shade of the extreme it lies beyond. An undefined
+                // one has no fraction, and NaN rounds to 0.
+                final double fraction = ScalarRanges.fraction(grid.getValue(column, row),
+                        range.displayMinimum(), range.displayMaximum());
+                pixels[offset + column] =
+                        BACKGROUND_PALETTE[(int) Math.round(fraction * (PALETTE_SIZE - 1))];
             }
         }
     }
@@ -570,6 +557,9 @@ public final class PlotRenderer implements RenderEngine {
             final RenderPackage completed, final CancellationToken token) {
         graphics.setStroke(new BasicStroke(request.quality() == RenderQuality.FULL ? 1.25f : 1f,
                 BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        if (request.snapshot().antiAlias()) {
+            drawOutlinesExactly(graphics);
+        }
         for (int index = 0; index < completed.levelCount(); index++) {
             token.throwIfCancelled();
             graphics.setColor(completed.levelColor(index));
@@ -578,33 +568,61 @@ public final class PlotRenderer implements RenderEngine {
         }
     }
 
-    private static void drawFoci(final Graphics2D graphics, final RenderRequest request) {
+    /**
+     * Has outlines drawn where they are. By default Java2D moves every vertex to the middle of
+     * its pixel first, and a contour with a vertex in every pixel becomes a staircase. The
+     * middle is where a sample lies, so the pixel coordinates are shifted by half a pixel.
+     */
+    private static void drawOutlinesExactly(final Graphics2D graphics) {
+        graphics.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL,
+                RenderingHints.VALUE_STROKE_PURE);
+        graphics.translate(0.5, 0.5);
+    }
+
+    private static void drawMarkers(final Graphics2D graphics, final RenderRequest request,
+            final Optional<FieldExtrema> extrema) {
         final PlotSnapshot snapshot = request.snapshot();
-        for (int index = 0; index < snapshot.foci().size(); index++) {
-            final Focus focus = snapshot.foci().get(index);
-            drawMarker(graphics, snapshot.viewport(), request.width(), request.height(),
-                    focus.x(), focus.y(),
-                    index == snapshot.selectedFocusIndex() ? SELECTED_FOCUS_COLOR : FOCUS_COLOR,
-                    index == snapshot.selectedFocusIndex() ? 10 : 8);
+        final Graphics2D markers = (Graphics2D) graphics.create();
+        try {
+            markers.setStroke(new BasicStroke(1f));
+            if (snapshot.antiAlias()) {
+                drawOutlinesExactly(markers);
+            }
+            for (int index = 0; index < snapshot.foci().size(); index++) {
+                final Focus focus = snapshot.foci().get(index);
+                final boolean selected = index == snapshot.selectedFocusIndex();
+                drawMarker(markers, request, focus.x(), focus.y(),
+                        selected ? SELECTED_FOCUS_COLOR : FOCUS_COLOR, selected ? 10 : 8);
+            }
+            if (snapshot.showExtrema()) {
+                extrema.ifPresent(found -> {
+                    drawMarker(markers, request,
+                            found.minimumPoint().x(), found.minimumPoint().y(), MIN_COLOR, 7);
+                    drawMarker(markers, request,
+                            found.maximumPoint().x(), found.maximumPoint().y(), MAX_COLOR, 7);
+                });
+            }
+        } finally {
+            markers.dispose();
         }
     }
 
-    private static void drawMarker(final Graphics2D graphics, final Viewport viewport,
-            final int width, final int height, final double worldX, final double worldY,
-            final Color color, final int diameter) {
-        final double x = viewport.pixelX(worldX, width);
-        final double y = viewport.pixelY(worldY, height);
+    private static void drawMarker(final Graphics2D graphics, final RenderRequest request,
+            final double worldX, final double worldY, final Color color, final int diameter) {
+        final Viewport viewport = request.snapshot().viewport();
+        final double x = viewport.pixelX(worldX, request.width());
+        final double y = viewport.pixelY(worldY, request.height());
         final double radius = diameter / 2.0;
-        if (!markerIntersectsCanvas(x, y, radius, width, height)) {
+        if (!markerIntersectsCanvas(x, y, radius, request.width(), request.height())) {
             return;
         }
-        final int left = (int) Math.round(x - radius);
-        final int top = (int) Math.round(y - radius);
+        final Shape disc = request.snapshot().antiAlias()
+                ? new Ellipse2D.Double(x - radius, y - radius, diameter, diameter)
+                : new Ellipse2D.Double(Math.round(x - radius), Math.round(y - radius), diameter, diameter);
         graphics.setColor(color);
-        graphics.fillOval(left, top, diameter, diameter);
+        graphics.fill(disc);
         graphics.setColor(Color.WHITE);
-        graphics.setStroke(new BasicStroke(1f));
-        graphics.drawOval(left, top, diameter, diameter);
+        graphics.draw(disc);
     }
 
     static boolean markerIntersectsCanvas(final double x, final double y,
@@ -682,8 +700,29 @@ public final class PlotRenderer implements RenderEngine {
                 .map(row -> drawn[row]).toArray();
     }
 
-    static String formatLevel(final double level) {
-        return String.format(Locale.ROOT, "%.4g", level);
+    /**
+     * The significant digits of a plot's levels: four, or as many as it takes to tell two
+     * neighbours apart and to see their distance to a tenth.
+     *
+     * @param fieldMinimum the smallest value in view, or NaN if there is none
+     * @param fieldMaximum the largest value in view, or NaN if there is none
+     */
+    public static int levelDigits(final PlotSnapshot snapshot, final double fieldMinimum,
+            final double fieldMaximum) {
+        // A single level is told apart from the other end of the range, and if there is none,
+        // because both ends are the same, from the rest of the field
+        double[] levels = levels(snapshot.distanceMin(), snapshot.distanceMax(),
+                Math.max(2, snapshot.curveCount()), snapshot.logSpacing());
+        if (levels.length == 1 && fieldMinimum < fieldMaximum) {
+            levels = new double[]{fieldMinimum, fieldMaximum};
+        }
+        int digits = 4;
+        for (int index = 1; index < levels.length; index++) {
+            digits = ScalarRanges.significantDigits(
+                    Math.max(Math.abs(levels[index - 1]), Math.abs(levels[index])),
+                    (levels[index] - levels[index - 1]) / 10, digits);
+        }
+        return digits;
     }
 
     private static void drawLegend(final Graphics2D graphics, final RenderPackage completed) {
@@ -698,7 +737,7 @@ public final class PlotRenderer implements RenderEngine {
         int textWidth = 0;
         for (final int index : indices) {
             textWidth = Math.max(textWidth,
-                    metrics.stringWidth(formatLevel(completed.level(index))));
+                    metrics.stringWidth(completed.levelText(index)));
         }
         final int boxWidth = LEGEND_PADDING * 2 + LEGEND_SWATCH_WIDTH + LEGEND_GAP + textWidth;
         final int boxHeight = LEGEND_PADDING * 2 + rowHeight * indices.length - 2;
@@ -726,7 +765,7 @@ public final class PlotRenderer implements RenderEngine {
             graphics.setColor(completed.levelColor(levelIndex));
             graphics.drawLine(swatchLeft, swatchY, swatchLeft + LEGEND_SWATCH_WIDTH, swatchY);
             graphics.setColor(Color.BLACK);
-            graphics.drawString(formatLevel(completed.level(levelIndex)), textLeft,
+            graphics.drawString(completed.levelText(levelIndex), textLeft,
                     rowTop + metrics.getAscent());
         }
     }

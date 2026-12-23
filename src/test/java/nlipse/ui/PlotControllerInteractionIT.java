@@ -8,11 +8,17 @@ import java.awt.Frame;
 import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.InputEvent;
+import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
+import java.beans.PropertyChangeListener;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntConsumer;
+import java.util.regex.Pattern;
+import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
@@ -116,32 +122,67 @@ class PlotControllerInteractionIT {
     @Test
     void aDragShowsLivePreviews() throws Exception {
         withPlot(PlotConfig.defaults(), 30, true, (model, view, controller, fullRenders) -> {
-            final AtomicInteger previews = new AtomicInteger();
             final int[] start = new int[2];
             SwingUtilities.invokeAndWait(() -> {
-                view.renderInfo.addPropertyChangeListener("text", event -> {
-                    if (((String) event.getNewValue()).startsWith("Preview")) {
-                        previews.incrementAndGet();
-                    }
-                });
                 final Focus dragged = model.getFocus(0);
                 start[0] = (int) Math.round(model.getViewport().pixelX(dragged.x(), view.canvas.getWidth()));
                 start[1] = (int) Math.round(model.getViewport().pixelY(dragged.y(), view.canvas.getHeight()));
                 mouse(view, MouseEvent.MOUSE_PRESSED, start[0], start[1]);
             });
-            final long deadline = System.nanoTime() + 20_000_000_000L;
-            for (int step = 1; previews.get() < 5; step++) {
-                assertTrue(System.nanoTime() < deadline, "only " + previews + " previews during 20 s of dragging");
-                final int x = start[0] - step % 200;
-                SwingUtilities.invokeAndWait(() -> mouse(view, MouseEvent.MOUSE_DRAGGED, x, start[1]));
-                Thread.sleep(8);
-            }
+            awaitPreviews(view, step -> mouse(view, MouseEvent.MOUSE_DRAGGED, start[0] - step % 200, start[1]));
 
             final int before = fullRenders.get();
             SwingUtilities.invokeAndWait(() -> mouse(view, MouseEvent.MOUSE_RELEASED, start[0], start[1]));
             awaitFullRender(fullRenders, before);
             assertTrue(view.renderInfo.getText().startsWith("Full"), view.renderInfo.getText());
         });
+    }
+
+    /**
+     * A held key repeats every 33 ms, and each time a full render was asked for at once, which
+     * cancelled the one before. The plot stood still until the key was let go.
+     */
+    @Test
+    void aHeldArrowKeyShowsLivePreviews() throws Exception {
+        withPlot(PlotConfig.defaults(), 30, true, (model, view, controller, fullRenders) -> {
+            SwingUtilities.invokeAndWait(() -> model.setSelectedFocusIndex(0));
+            awaitPreviews(view, step -> press(view.canvas, "nudge-" + KeyEvent.VK_LEFT + "-0"));
+            awaitPreviews(view, step -> press(view.distanceMin,
+                    step / 200 % 2 == 0 ? "positiveUnitIncrement" : "negativeUnitIncrement"));
+            step(fullRenders, () -> press(view.distanceMax, "negativeUnitIncrement"));
+            assertTrue(view.renderInfo.getText().startsWith("Full"), view.renderInfo.getText());
+        });
+    }
+
+    /** After a deep zoom the labels and the cursor showed the same number everywhere. */
+    @Test
+    void theNumbersStillDifferAfterADeepZoom() throws Exception {
+        withPlot(PlotConfig.defaults(), (model, view, controller, fullRenders) -> {
+            step(fullRenders, () -> wheel(view, 300, 300, -80));
+            final List<String> levels = numbers(view.distanceMinLabel.getText() + view.distanceMaxLabel.getText());
+            assertEquals(4, levels.stream().distinct().count(), levels.toString());
+
+            // The pointer rests where the wheel turned, but the levels have moved since then
+            final List<String> resting = numbers(view.cursorInfo.getText());
+            assertEquals(cursorAt(view, 300, 300), resting);
+            assertCursorTellsPixelsApart(view);
+
+            // With one knob pushed past the other there is no second level to tell the first one from
+            step(fullRenders, () -> {
+                view.distanceMax.setValue(500);
+                view.distanceMin.setValue(600);
+            });
+            final List<String> level = numbers(view.distanceMinLabel.getText() + view.distanceMaxLabel.getText());
+            assertEquals(level.get(0), level.get(2));
+            assertEquals(3, level.stream().distinct().count(), level.toString());
+            assertCursorTellsPixelsApart(view);
+        });
+    }
+
+    private static void assertCursorTellsPixelsApart(final PlotWindow view) throws Exception {
+        final List<String> cursor = new ArrayList<>(cursorAt(view, 300, 300));
+        cursor.addAll(cursorAt(view, 301, 301));
+        assertEquals(6, cursor.stream().distinct().count(), cursor.toString());
     }
 
     /**
@@ -550,6 +591,47 @@ class PlotControllerInteractionIT {
         return new PlotConfig(type, type.defaultParameter(), stock.foci(), distanceMin, distanceMax,
                 curveCount, viewport, stock.showBackground(), stock.showExtrema(), stock.antiAlias(),
                 type.defaultLogSpacing(), stock.showLegend());
+    }
+
+    /** Repeats a gesture every few milliseconds until five previews have been shown meanwhile. */
+    private static void awaitPreviews(final PlotWindow view, final IntConsumer gesture) throws Exception {
+        final AtomicInteger previews = new AtomicInteger();
+        final PropertyChangeListener counter = event -> {
+            if (((String) event.getNewValue()).startsWith("Preview")) {
+                previews.incrementAndGet();
+            }
+        };
+        SwingUtilities.invokeAndWait(() -> view.renderInfo.addPropertyChangeListener("text", counter));
+        final long deadline = System.nanoTime() + 20_000_000_000L;
+        for (int step = 1; previews.get() < 5; step++) {
+            assertTrue(System.nanoTime() < deadline, "only " + previews + " previews during 20 s");
+            final int now = step;
+            SwingUtilities.invokeAndWait(() -> gesture.accept(now));
+            Thread.sleep(8);
+        }
+        SwingUtilities.invokeAndWait(() -> view.renderInfo.removePropertyChangeListener("text", counter));
+    }
+
+    /** What a key bound to this action does. */
+    private static void press(final JComponent component, final String action) {
+        component.getActionMap().get(action).actionPerformed(
+                new ActionEvent(component, ActionEvent.ACTION_PERFORMED, action));
+    }
+
+    private static List<String> numbers(final String text) {
+        return Pattern.compile("-?\\d+\\.\\d+").matcher(text).results().map(found -> found.group()).toList();
+    }
+
+    /** The coordinates and the value that the side panel shows for a place in the plot. */
+    private static List<String> cursorAt(final PlotWindow view, final int x, final int y) throws Exception {
+        SwingUtilities.invokeAndWait(() -> view.canvas.dispatchEvent(new MouseEvent(view.canvas,
+                MouseEvent.MOUSE_MOVED, System.currentTimeMillis(), 0, x, y, 0, false)));
+        final long deadline = System.nanoTime() + 20_000_000_000L;
+        while (view.cursorInfo.getText().endsWith("…")) {
+            assertTrue(System.nanoTime() < deadline, "no value for the cursor within 20 s");
+            Thread.sleep(10);
+        }
+        return numbers(view.cursorInfo.getText());
     }
 
     /** Does something on the event thread and waits for the picture that follows. */

@@ -7,7 +7,10 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.BasicStroke;
 import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import nlipse.model.CurveType;
@@ -54,6 +57,120 @@ class PlotRendererTest {
                 }
             }
             assertTrue(shaded > 300 * 300 / 2, quality + ": only " + shaded + " pixels are shaded");
+        }
+    }
+
+    /**
+     * Beside the darkest shade around it, the corner of a product that overflows was left white.
+     * A sum that overflows below 0 is white like the smallest value beside it.
+     */
+    @Test
+    void anOverflowIsShadedLikeTheExtremeItLiesBeyond() {
+        final PlotSnapshot steep = new PlotSnapshot(CurveType.CASSIN, CurveType.CASSIN.defaultParameter(),
+                List.of(new Focus(2, 0, 200), new Focus(0, 1, 200), new Focus(-1, -1.5, 200)),
+                1, 2, 1, new Viewport(-3, 3, -3, 3), true, false, false, false, false, -1);
+        final PlotSnapshot falling = new PlotSnapshot(CurveType.LIPSE, CurveType.LIPSE.defaultParameter(),
+                List.of(new Focus(0, 0, -1e308)), -1e308, 0, 1, new Viewport(-3, 3, -3, 3),
+                true, false, false, false, false, -1);
+        for (final RenderQuality quality : RenderQuality.values()) {
+            final RenderResult result = new PlotRenderer().render(
+                    new RenderRequest(steep, 100, 100, quality), CancellationToken.NONE);
+            assertEquals(new Color(0, 100, 0), new Color(result.image().getRGB(2, 2)), quality.name());
+            assertNotEquals(new Color(0, 100, 0), new Color(result.image().getRGB(60, 60)), quality.name());
+
+            final BufferedImage below = new PlotRenderer().render(
+                    new RenderRequest(falling, 100, 100, quality), CancellationToken.NONE).image();
+            assertEquals(Color.WHITE, new Color(below.getRGB(2, 2)), quality.name());
+            assertNotEquals(Color.WHITE, new Color(below.getRGB(60, 50)), quality.name());
+        }
+    }
+
+    /**
+     * Java2D moves the vertices of a line to the middle of their pixels unless it is told not
+     * to. The circle was drawn up to 1 pixel beside its place, in steps.
+     */
+    @Test
+    void anAntiAliasedContourIsDrawnWhereItIs() {
+        final Viewport viewport = new Viewport(-3, 3, -3, 3);
+        final PlotSnapshot circle = new PlotSnapshot(CurveType.NEAREST, CurveType.NEAREST.defaultParameter(),
+                List.of(new Focus(0, 0, 1)), 2, 2, 1, viewport, false, false, true, false, false, -1);
+        for (final RenderQuality quality : RenderQuality.values()) {
+            final BufferedImage image = new PlotRenderer().render(
+                    new RenderRequest(circle, 301, 301, quality), CancellationToken.NONE).image();
+            for (int x = 90; x <= 210; x++) {
+                if (Math.abs(x - 150) < 3) {
+                    continue; // the axis crosses the circle here
+                }
+                final double expected = viewport.pixelY(Math.sqrt(4 - Math.pow(viewport.worldX(x, 301), 2)), 301);
+                final int row = (int) expected;
+                assertEquals(expected, darkCentre(image, x, row - 4, x, row + 5)[1], 0.15,
+                        quality + ", column " + x);
+            }
+        }
+    }
+
+    /** Whole pixels suit lines without anti-aliasing, so there Java2D and round numbers place them. */
+    @Test
+    void withoutAntiAliasingOutlinesLieOnWholePixels() {
+        final Viewport viewport = new Viewport(7, 13, 7, 13); // no axis is in sight
+        final PlotSnapshot circle = new PlotSnapshot(CurveType.NEAREST, CurveType.NEAREST.defaultParameter(),
+                List.of(new Focus(10.006, 9.986, 1)), 2, 2, 1, viewport, false, false, false, false, false, -1);
+        for (final RenderQuality quality : RenderQuality.values()) {
+            final RenderResult result = new PlotRenderer().render(
+                    new RenderRequest(circle, 301, 301, quality), CancellationToken.NONE);
+            final BufferedImage expected = new BufferedImage(301, 301, BufferedImage.TYPE_INT_ARGB);
+            final Graphics2D graphics = expected.createGraphics();
+            graphics.setColor(Color.WHITE);
+            graphics.fillRect(0, 0, 301, 301);
+            graphics.setColor(Color.BLACK);
+            graphics.setStroke(new BasicStroke(quality == RenderQuality.FULL ? 1.25f : 1f,
+                    BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            graphics.draw(result.renderPackage().orElseThrow().contours().path(
+                    0, viewport, 301, 301, CancellationToken.NONE));
+            graphics.setStroke(new BasicStroke(1f));
+            graphics.setColor(PlotRenderer.FOCUS_COLOR);
+            graphics.fillOval(146, 147, 8, 8); // the focus is at (150.3, 150.7)
+            graphics.setColor(Color.WHITE);
+            graphics.drawOval(146, 147, 8, 8);
+            graphics.setColor(Color.BLACK);
+            graphics.drawRect(0, 0, 300, 300);
+            graphics.dispose();
+            assertArrayEquals(expected.getRGB(0, 0, 301, 301, null, 0, 301),
+                    result.image().getRGB(0, 0, 301, 301, null, 0, 301), quality.name());
+        }
+    }
+
+    /** A marker was moved to whole pixels, too, and its white rim lay beside it. */
+    @Test
+    void anAntiAliasedMarkerIsCentredOnItsPoint() {
+        for (final double shift : new double[]{0, 0.3, 0.5, 0.8}) {
+            // One pixel is 1/64 wide, and no axis is in sight
+            final PlotSnapshot point = new PlotSnapshot(CurveType.NEAREST, CurveType.NEAREST.defaultParameter(),
+                    List.of(new Focus(1.5 + shift / 64, 1.5 - shift / 64, 1)), 50, 50, 1,
+                    new Viewport(1, 2, 1, 2), false, false, true, false, false, -1);
+            final BufferedImage image = new PlotRenderer().render(
+                    new RenderRequest(point, 65, 65, RenderQuality.FULL), CancellationToken.NONE).image();
+            final double[] centre = darkCentre(image, 20, 20, 44, 44);
+            assertEquals(32 + shift, centre[0], 0.05, "x shifted by " + shift);
+            assertEquals(32 + shift, centre[1], 0.05, "y shifted by " + shift);
+        }
+    }
+
+    /** The sum of the distances from four foci is smallest in their middle, and with negative weights largest. */
+    @Test
+    void theMarkersOfTheExtremesAreCentredOnTheirSamples() {
+        for (final int weight : new int[]{1, -1}) {
+            final PlotSnapshot square = new PlotSnapshot(CurveType.LIPSE, CurveType.LIPSE.defaultParameter(),
+                    List.of(new Focus(1.25, 1.5, weight), new Focus(1.75, 1.5, weight),
+                            new Focus(1.5, 1.25, weight), new Focus(1.5, 1.75, weight)), 50, 50, 1,
+                    new Viewport(1, 2, 1, 2), false, true, true, false, false, -1);
+            final BufferedImage image = new PlotRenderer().render(
+                    new RenderRequest(square, 65, 65, RenderQuality.FULL), CancellationToken.NONE).image();
+            assertEquals(weight > 0 ? PlotRenderer.MIN_COLOR : PlotRenderer.MAX_COLOR,
+                    new Color(image.getRGB(32, 32)));
+            final double[] centre = darkCentre(image, 24, 24, 40, 40);
+            assertEquals(32, centre[0], 0.05, "x with weight " + weight);
+            assertEquals(32, centre[1], 0.05, "y with weight " + weight);
         }
     }
 
@@ -335,6 +452,73 @@ class PlotRendererTest {
         assertFalse(svg.contains(">0.000<") || svg.contains(">6.000<"));
     }
 
+    /** After 60 wheel notches the twelve rows of the legend showed two different numbers, after 80 one. */
+    @Test
+    void neighbouringLevelsAreToldApart() {
+        for (final double span : new double[]{4, 0.1, 1e-4, 1e-9, 1e-13}) {
+            final RenderResult result = distancesFrom5(span, 5 + span / 10, 5 + span * 0.9, 12);
+            final String svg = SvgPlotWriter.write(result.renderPackage().orElseThrow());
+            final List<String> rows = legendRows(svg);
+            assertEquals(12, rows.size(), "span " + span);
+            assertEquals(12, rows.stream().distinct().count(), "span " + span + ": " + rows);
+            assertTrue(svg.contains("; levels " + rows.getLast() + " to " + rows.getFirst() + "<"), svg);
+            if (span == 4) {
+                assertEquals("5.400", rows.getLast());
+            }
+            // The legend in the picture has the same rows. Only their text is black in this part of it
+            int left = 300;
+            int right = 0;
+            for (int y = 10; y < 290; y++) {
+                for (int x = 100; x < 292; x++) {
+                    if (result.image().getRGB(x, y) == Color.BLACK.getRGB()) {
+                        left = Math.min(left, x);
+                        right = Math.max(right, x);
+                    }
+                }
+            }
+            assertEquals(result.image().createGraphics().getFontMetrics().stringWidth(rows.getFirst()),
+                    right - left + 1, 4, "width of " + rows.getFirst());
+            assertTrue(svg.contains("y=\"8\" width=\"" + (38 + (int) Math.ceil(7.2 * rows.getFirst().length()))),
+                    "room for " + rows.getFirst() + " in " + svg);
+        }
+    }
+
+    /**
+     * A level without neighbours is told apart from the other bound. With both bounds on one
+     * place it looked like all the rest of the field after a deep zoom.
+     */
+    @Test
+    void aSingleLevelIsToldApartFromTheField() {
+        for (final double span : new double[]{4, 1e-4, 1e-9}) {
+            final double level = 5 + span / 2;
+            final List<String> alone = legendRows(SvgPlotWriter.write(
+                    distancesFrom5(span, level, level, 12).renderPackage().orElseThrow()));
+            assertEquals(1, alone.size(), "span " + span);
+            assertEquals(level, Double.parseDouble(alone.getFirst()), span / 10, "span " + span);
+
+            final List<String> beside = legendRows(SvgPlotWriter.write(
+                    distancesFrom5(span, level, level + span / 1000, 1).renderPackage().orElseThrow()));
+            assertEquals(level, Double.parseDouble(beside.getFirst()), span / 10_000, "span " + span);
+            if (span == 4) {
+                assertEquals(List.of("7.000", "7.0000"), List.of(alone.getFirst(), beside.getFirst()));
+            }
+        }
+    }
+
+    /** The distances from the origin in a square whose lower left corner is 5 away from it, with a legend. */
+    private static RenderResult distancesFrom5(final double span, final double minimum,
+            final double maximum, final int count) {
+        return new PlotRenderer().render(new RenderRequest(new PlotSnapshot(CurveType.NEAREST,
+                CurveType.NEAREST.defaultParameter(), List.of(new Focus(0, 0, 1)), minimum, maximum, count,
+                new Viewport(5, 5 + span, 0, span), false, false, false, false, true, -1), 300, 300,
+                RenderQuality.FULL), CancellationToken.NONE);
+    }
+
+    private static List<String> legendRows(final String svg) {
+        return java.util.regex.Pattern.compile("<text[^>]*>([^<]*)<").matcher(svg).results()
+                .map(row -> row.group(1)).toList();
+    }
+
     @Test
     void rendersEveryCurveFamily() {
         final PlotRenderer renderer = new PlotRenderer();
@@ -397,6 +581,24 @@ class PlotRendererTest {
             assertEquals(size, result.image().getHeight());
             assertEquals(size > 2, result.extrema().isPresent());
         }
+    }
+
+    /** Where the ink in a part of a white picture lies on the average, in pixels. */
+    private static double[] darkCentre(final BufferedImage image, final int left, final int top,
+            final int right, final int bottom) {
+        double weight = 0;
+        double x = 0;
+        double y = 0;
+        for (int row = top; row <= bottom; row++) {
+            for (int column = left; column <= right; column++) {
+                final Color color = new Color(image.getRGB(column, row));
+                final int dark = 3 * 255 - color.getRed() - color.getGreen() - color.getBlue();
+                weight += dark;
+                x += dark * (double) column;
+                y += dark * (double) row;
+            }
+        }
+        return new double[]{x / weight, y / weight};
     }
 
     private static PlotSnapshot snapshot(final double minimum, final double maximum,

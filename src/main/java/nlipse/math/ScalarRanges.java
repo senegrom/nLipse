@@ -73,4 +73,13 @@ public final class ScalarRanges {
         // range are both finite, which the direct branch above takes
         return (value / scale - scaledMinimum) / scaledRange;
     }
+
+    /**
+     * How many significant digits a number has to be written with, so that one a step away
+     * looks different: at least {@code least} and at most 17, which tell any two doubles apart.
+     */
+    public static int significantDigits(final double value, final double step, final int least) {
+        return Math.clamp((long) (Math.floor(Math.log10(Math.abs(value)))
+                - Math.floor(Math.log10(step)) + 1), least, 17);
+    }
 }
