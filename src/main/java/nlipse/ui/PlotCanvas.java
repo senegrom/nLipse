@@ -131,7 +131,9 @@ final class PlotCanvas extends JComponent {
                 drawCentredMessage(g, message);
             }
             if (rendering) {
-                drawRenderingBadge(g);
+                drawBadge(g, "Rendering…");
+            } else if (image != null && !message.isEmpty()) {
+                drawBadge(g, message);
             }
         } finally {
             g.dispose();
@@ -163,8 +165,7 @@ final class PlotCanvas extends JComponent {
         g.drawString(text, x, y);
     }
 
-    private void drawRenderingBadge(final Graphics2D g) {
-        final String text = "Rendering…";
+    private void drawBadge(final Graphics2D g, final String text) {
         final FontMetrics metrics = g.getFontMetrics();
         final int width = metrics.stringWidth(text) + 16;
         final int height = metrics.getHeight() + 8;

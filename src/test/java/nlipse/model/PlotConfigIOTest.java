@@ -3,10 +3,12 @@ package nlipse.model;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -55,6 +57,25 @@ class PlotConfigIOTest {
         final IOException failure = assertThrows(IOException.class, () -> PlotConfigIO.load(file));
         assertTrue(failure.getMessage().contains(file.toString()), failure.getMessage());
         assertTrue(failure.getMessage().contains("UTF-8"), failure.getMessage());
+    }
+
+    /** The message was only the path, here and below. */
+    @Test
+    void aMissingSetupIsReportedAsMissing() {
+        final Path file = tempDirectory.resolve("missing.properties");
+        assertEquals("The file does not exist: " + file,
+                assertThrows(IOException.class, () -> PlotConfigIO.load(file)).getMessage());
+    }
+
+    @Test
+    void aSetupThatMayNotBeReadIsReportedAsForbidden() throws Exception {
+        final Path file = tempDirectory.resolve("forbidden.properties");
+        assumeTrue(file.getFileSystem().supportedFileAttributeViews().contains("posix"));
+        PlotConfigIO.save(file, new PlotModel(PlotConfig.defaults()).snapshot());
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("-w-------"));
+        assumeTrue(!Files.isReadable(file), "root may read everything");
+        assertEquals("No permission to read the file: " + file,
+                assertThrows(IOException.class, () -> PlotConfigIO.load(file)).getMessage());
     }
 
     /**

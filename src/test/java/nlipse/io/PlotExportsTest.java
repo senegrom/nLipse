@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -100,6 +101,23 @@ class PlotExportsTest {
 
         try (Stream<Path> files = Files.list(directory)) {
             assertEquals(List.of(), files.toList());
+        }
+    }
+
+    /**
+     * On a full disk the message was "I/O error writing PNG file!", ImageIO's word for every
+     * failure. An interrupt is the one that a test can bring about.
+     */
+    @Test
+    void aFailedPngWriteTellsTheReason() throws Exception {
+        final RenderResult result = new PlotRenderer().render(new RenderRequest(snapshot(),
+                64, 48, RenderQuality.FULL), CancellationToken.NONE);
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(ClosedByInterruptException.class,
+                    () -> PlotExports.writePng(result, directory.resolve("reason.png")));
+        } finally {
+            Thread.interrupted();
         }
     }
 

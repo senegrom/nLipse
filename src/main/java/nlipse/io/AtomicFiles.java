@@ -3,6 +3,7 @@ package nlipse.io;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.charset.Charset;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
@@ -15,6 +16,7 @@ import java.util.concurrent.ThreadLocalRandom;
 public final class AtomicFiles {
     /** Code points of the target's name that the temporary file's name keeps. */
     private static final int TEMPORARY_NAME_STEM = 40;
+    private static final String CLOSED_FOLDER = "No permission to write to the folder: ";
 
     @FunctionalInterface
     public interface TemporaryWriter {
@@ -49,7 +51,12 @@ public final class AtomicFiles {
         boolean moved = false;
         Throwable primaryFailure = null;
         try {
-            writer.write(temporary);
+            try {
+                writer.write(temporary);
+            } catch (final AccessDeniedException denied) {
+                // Windows can let one make a file, but not write to it afterwards
+                throw new IOException(CLOSED_FOLDER + parent, denied);
+            }
             // Only after writing: a read-only target's mode would lock the writer out
             keepPermissions(absolute, temporary);
             if (Thread.currentThread().isInterrupted()) {
@@ -62,6 +69,8 @@ public final class AtomicFiles {
                         StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (final AtomicMoveNotSupportedException unsupported) {
                 Files.move(temporary, absolute, StandardCopyOption.REPLACE_EXISTING);
+            } catch (final AccessDeniedException denied) {
+                throw new IOException(whyRefused(temporary, absolute), denied);
             }
             moved = true;
         } catch (final IOException | RuntimeException | Error failure) {
@@ -83,9 +92,27 @@ public final class AtomicFiles {
     }
 
     /**
+     * Why Windows did not move the temporary file to its target. To rename a file takes the same
+     * permission as to delete it, so deleting it, which is due anyway, tells whether that is missing.
+     */
+    private static String whyRefused(final Path temporary, final Path target) {
+        try {
+            Files.delete(temporary);
+        } catch (final IOException kept) {
+            return "No permission to rename files in the folder: " + target.getParent();
+        }
+        return (Files.isWritable(target)
+                ? "The file cannot be replaced; another program may have it open: "
+                : "The file is read-only: ") + target;
+    }
+
+    /**
      * A new empty file beside the target. {@code Files.createTempFile} would make
      * it owner-only on POSIX systems, and the move keeps that, so every saved or
      * exported file became private; a plain new file gets the umask's permissions.
+     * If the folder is missing or closed, it shows here: the exceptions for that say
+     * nothing but the path, and it is the candidate's. A folder inside one that is closed
+     * looks like a missing one, but the access to it is denied.
      */
     private static Path createSibling(final Path parent, final String prefix) throws IOException {
         while (true) {
@@ -95,6 +122,9 @@ public final class AtomicFiles {
                 return Files.createFile(candidate);
             } catch (final FileAlreadyExistsException taken) {
                 // Another writer's name; draw again
+            } catch (final NoSuchFileException | AccessDeniedException refused) {
+                throw new IOException((refused instanceof AccessDeniedException || Files.isDirectory(parent)
+                        ? CLOSED_FOLDER : "The folder does not exist: ") + parent, refused);
             }
         }
     }

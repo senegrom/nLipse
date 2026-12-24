@@ -1,5 +1,6 @@
 package nlipse.ui;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -7,6 +8,7 @@ import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.util.Optional;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import nlipse.render.RenderQuality;
 import nlipse.render.RenderResult;
@@ -34,6 +36,27 @@ class PlotCanvasTest {
         }
         assertTrue(badge[RenderQuality.PREVIEW.ordinal()] > 20, "no badge after a preview");
         assertEquals(0, badge[RenderQuality.FULL.ordinal()], "a badge on the full picture");
+    }
+
+    /** With a picture on screen the reason of a failed render was not shown at all. */
+    @Test
+    void aFailureIsShownOverTheLastPicture() {
+        final PlotCanvas canvas = new PlotCanvas();
+        canvas.setSize(200, 120);
+        canvas.setRenderResult(blank(200, 120));
+        final BufferedImage picture = paint(canvas);
+        canvas.setMessage("Rendering failed: no memory");
+        final BufferedImage failed = paint(canvas);
+        assertTrue(IntStream.range(0, 200 * 40).filter(pixel -> failed.getRGB(pixel % 200, pixel / 200)
+                != picture.getRGB(pixel % 200, pixel / 200)).count() > 1000, "no message over the picture");
+
+        canvas.setRenderResult(blank(200, 120));
+        assertArrayEquals(pixels(picture), pixels(paint(canvas)), "the message outlives the next picture");
+    }
+
+    private static RenderResult blank(final int width, final int height) {
+        return new RenderResult(new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB), 1,
+                RenderQuality.FULL, Optional.empty(), 0);
     }
 
     @Test
@@ -126,7 +149,11 @@ class PlotCanvasTest {
         assertEquals(6, exported.getHeight());
     }
 
-    private static BufferedImage paint(final PlotCanvas canvas) {
+    static int[] pixels(final BufferedImage image) {
+        return image.getRGB(0, 0, image.getWidth(), image.getHeight(), null, 0, image.getWidth());
+    }
+
+    static BufferedImage paint(final PlotCanvas canvas) {
         final BufferedImage image = new BufferedImage(canvas.getWidth(), canvas.getHeight(),
                 BufferedImage.TYPE_INT_ARGB);
         final Graphics2D graphics = image.createGraphics();

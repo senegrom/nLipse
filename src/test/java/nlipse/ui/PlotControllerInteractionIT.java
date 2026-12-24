@@ -1,5 +1,6 @@
 package nlipse.ui;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -17,6 +18,7 @@ import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
 import java.awt.event.WindowEvent;
 import java.awt.event.WindowListener;
+import java.awt.image.BufferedImage;
 import java.beans.PropertyChangeListener;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -51,6 +53,9 @@ import org.junit.jupiter.api.io.TempDir;
 /** Canvas gestures through the controller's real listeners, run in CI under Xvfb. */
 class PlotControllerInteractionIT {
     private static final int SIZE = 400;
+
+    /** What every render in a window of {@link #withPlot} fails with, or null. */
+    private static volatile RuntimeException renderFailure;
 
     /** Delete during a drag removed the dragged focus but kept its index, so the drag moved a neighbour. */
     @Test
@@ -736,6 +741,32 @@ class PlotControllerInteractionIT {
         });
     }
 
+    /** Next to a picture the window said only that rendering had failed, and never why. */
+    @Test
+    void aFailedRenderTellsTheReason() throws Exception {
+        withPlot(PlotConfig.defaults(), (model, view, controller, fullRenders) -> {
+            renderFailure = new IllegalStateException("no memory");
+            try {
+                SwingUtilities.invokeAndWait(view.showExtrema::doClick);
+                final long deadline = System.nanoTime() + 20_000_000_000L;
+                while (!view.renderInfo.getText().equals("Rendering failed: no memory")) {
+                    assertTrue(System.nanoTime() < deadline, view.renderInfo.getText());
+                    Thread.sleep(20);
+                }
+                SwingUtilities.invokeAndWait(() -> {
+                    final BufferedImage failed = PlotCanvasTest.paint(view.canvas);
+                    view.canvas.setMessage("Rendering failed: no memory");
+                    assertArrayEquals(PlotCanvasTest.pixels(PlotCanvasTest.paint(view.canvas)),
+                            PlotCanvasTest.pixels(failed), "the note over the plot does not give the reason");
+                });
+            } finally {
+                renderFailure = null;
+            }
+            step(fullRenders, view.showExtrema::doClick);
+            assertTrue(view.renderInfo.getText().startsWith("Full"), view.renderInfo.getText());
+        });
+    }
+
     private static void assertInSight(final JTable table, final int row) {
         assertEquals(row, table.getSelectedRow());
         final Rectangle shown = ((JViewport) table.getParent()).getViewRect();
@@ -922,6 +953,9 @@ class PlotControllerInteractionIT {
                     token.throwIfCancelled();
                     Thread.onSpinWait();
                 }
+            }
+            if (renderFailure != null) {
+                throw renderFailure;
             }
             final var result = renderer.render(request, token);
             if (result.quality() == RenderQuality.FULL) {

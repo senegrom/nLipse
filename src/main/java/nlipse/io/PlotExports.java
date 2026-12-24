@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Objects;
+import javax.imageio.IIOException;
 import javax.imageio.ImageIO;
 import javax.imageio.stream.ImageOutputStream;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
@@ -35,6 +36,9 @@ public final class PlotExports {
                 if (!ImageIO.write(result.image(), "png", imageOutput)) {
                     throw new IOException("No PNG writer is installed");
                 }
+            } catch (final IIOException failure) {
+                // It says only that a PNG file could not be written; the cause knows why, as on a full disk
+                throw failure.getCause() instanceof IOException cause ? cause : failure;
             }
         });
     }

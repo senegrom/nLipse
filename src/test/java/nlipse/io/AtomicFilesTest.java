@@ -3,15 +3,25 @@ package nlipse.io;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryFlag;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.EnumSet;
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -63,6 +73,116 @@ class AtomicFilesTest {
         assertEquals("primary writer failure", failure.getMessage());
         assertEquals(1, failure.getSuppressed().length);
         assertEquals("old", Files.readString(target, StandardCharsets.UTF_8));
+    }
+
+    /** The message was only a path, and that of the temporary file. */
+    @Test
+    void aMissingFolderIsNamed() {
+        final Path folder = temporaryDirectory.resolve("missing");
+        assertFailure("The folder does not exist: " + folder, folder.resolve("plot.txt"));
+    }
+
+    @Test
+    void aFolderWithoutWritePermissionIsNamed() throws Exception {
+        final Path folder = Files.createDirectory(temporaryDirectory.resolve("closed"));
+        allow(folder, "r-x------", EnumSet.complementOf(EnumSet.of(AclEntryPermission.ADD_FILE)));
+        try {
+            assumeTrue(!Files.isWritable(folder), "root may write everywhere");
+            assertFailure("No permission to write to the folder: " + folder, folder.resolve("plot.txt"));
+        } finally {
+            allow(folder, "rwx------", EnumSet.allOf(AclEntryPermission.class));
+        }
+    }
+
+    /** Inside a folder that the user may not look into, such as somebody else's, others look like missing ones. */
+    @Test
+    void aFolderOutOfSightIsNotCalledMissing() throws Exception {
+        final Path outer = Files.createDirectory(temporaryDirectory.resolve("outer"));
+        final Path inner = Files.createDirectory(outer.resolve("inner"));
+        allow(inner, "---------", Set.of());
+        allow(outer, "---------", Set.of());
+        try {
+            assumeTrue(!Files.isDirectory(inner), "root may look everywhere");
+            assertFailure("No permission to write to the folder: " + inner, inner.resolve("plot.txt"));
+        } finally {
+            allow(outer, "rwx------", EnumSet.allOf(AclEntryPermission.class));
+            allow(inner, "rwx------", EnumSet.allOf(AclEntryPermission.class));
+        }
+    }
+
+    /** Windows can let one make files but not rename them. The message was only the two paths. */
+    @Test
+    void aFolderWithoutPermissionToRenameIsNamed() throws Exception {
+        assumeTrue(File.separatorChar == '\\');
+        final Path folder = Files.createDirectory(temporaryDirectory.resolve("dropped"));
+        final Path old = Files.writeString(folder.resolve("old.txt"), "old", StandardCharsets.UTF_8);
+        allow(folder, "", EnumSet.complementOf(
+                EnumSet.of(AclEntryPermission.DELETE, AclEntryPermission.DELETE_CHILD)));
+        try {
+            assertFailure("No permission to rename files in the folder: " + folder, folder.resolve("new.txt"));
+            assertFailure("No permission to rename files in the folder: " + folder, old);
+            assertEquals("old", Files.readString(old, StandardCharsets.UTF_8));
+        } finally {
+            allow(folder, "", EnumSet.allOf(AclEntryPermission.class));
+        }
+    }
+
+    /** Windows can let one make files but not write to them. The message was only the path of the temporary file. */
+    @Test
+    void aFolderWhoseFilesCannotBeWrittenIsNamed() throws Exception {
+        assumeTrue(File.separatorChar == '\\');
+        final Path folder = Files.createDirectory(temporaryDirectory.resolve("empty"));
+        final Set<AclEntryPermission> all = EnumSet.allOf(AclEntryPermission.class);
+        allow(folder, all, EnumSet.complementOf(EnumSet.of(AclEntryPermission.WRITE_DATA)));
+        try {
+            assertFailure("No permission to write to the folder: " + folder, folder.resolve("plot.txt"));
+            assertFalse(hasTemporarySibling(folder.resolve("plot.txt")));
+        } finally {
+            allow(folder, all, all);
+        }
+    }
+
+    /** Leaves the user who runs the test these rights to a folder, on Windows also to the files made in it. */
+    private static void allow(final Path folder, final String posix, final Set<AclEntryPermission> windows)
+            throws IOException {
+        if (File.separatorChar == '\\') {
+            allow(folder, windows, windows);
+        } else {
+            Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString(posix));
+        }
+    }
+
+    /** Leaves the user who runs the test these rights to a folder and those to the files made in it. */
+    private static void allow(final Path folder, final Set<AclEntryPermission> rights,
+            final Set<AclEntryPermission> toFiles) throws IOException {
+        final AclEntry.Builder entry = AclEntry.newBuilder().setType(AclEntryType.ALLOW)
+                .setPrincipal(folder.getFileSystem().getUserPrincipalLookupService()
+                        .lookupPrincipalByName(System.getProperty("user.name")));
+        Files.getFileAttributeView(folder, AclFileAttributeView.class).setAcl(List.of(
+                entry.setPermissions(rights).build(),
+                entry.setPermissions(toFiles).setFlags(AclEntryFlag.FILE_INHERIT, AclEntryFlag.INHERIT_ONLY).build()));
+    }
+
+    /** Windows lets nobody replace a file that is read-only or open in another program. */
+    @Test
+    void aFileThatCannotBeReplacedOnWindowsIsNamed() throws Exception {
+        assumeTrue(File.separatorChar == '\\');
+        final Path target = temporaryDirectory.resolve("plot.txt");
+        Files.writeString(target, "old", StandardCharsets.UTF_8);
+        assertTrue(target.toFile().setReadOnly());
+        assertFailure("The file is read-only: " + target, target);
+        assertTrue(target.toFile().setWritable(true));
+        try (var open = new RandomAccessFile(target.toFile(), "r")) {
+            assertFailure("The file cannot be replaced; another program may have it open: " + target, target);
+            assertEquals(3, open.length());
+        }
+        assertEquals("old", Files.readString(target, StandardCharsets.UTF_8));
+        assertFalse(hasTemporarySibling(target));
+    }
+
+    private static void assertFailure(final String message, final Path target) {
+        assertEquals(message, assertThrows(IOException.class,
+                () -> AtomicFiles.writeString(target, "new", StandardCharsets.UTF_8)).getMessage());
     }
 
     @Test

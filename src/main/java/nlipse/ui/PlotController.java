@@ -1187,10 +1187,10 @@ public final class PlotController implements AutoCloseable {
     }
 
     private void renderFailed(final Throwable throwable) {
-        final String message = throwable.getMessage() == null
-                ? throwable.getClass().getSimpleName() : throwable.getMessage();
-        view.canvas.setMessage("Rendering failed: " + message);
-        view.renderInfo.setText("Rendering failed");
+        final String message = "Rendering failed: " + (throwable.getMessage() == null
+                ? throwable.getClass().getSimpleName() : throwable.getMessage());
+        view.canvas.setMessage(message);
+        view.renderInfo.setText(message);
     }
 
     /**
