@@ -5,6 +5,9 @@ import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Frame;
+import java.awt.GraphicsEnvironment;
+import java.awt.Rectangle;
+import java.awt.Window;
 import java.util.List;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -75,8 +78,18 @@ public final class PlotWindow extends JFrame {
         add(canvas, BorderLayout.CENTER);
         add(buildSidePanel(), BorderLayout.EAST);
         setMinimumSize(new Dimension(720, 500));
-        setExtendedState(Frame.MAXIMIZED_BOTH);
         syncControls(snapshot);
+        // The size that "Restore down" returns to
+        packOnScreen(this);
+        setExtendedState(Frame.MAXIMIZED_BOTH);
+    }
+
+    /** Gives a window its natural size, or as much of it as the screen has room for, in the middle. */
+    static void packOnScreen(final Window window) {
+        window.pack();
+        final Rectangle free = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+        window.setSize(Math.min(window.getWidth(), free.width), Math.min(window.getHeight(), free.height));
+        window.setLocationRelativeTo(null);
     }
 
     private JScrollPane buildSidePanel() {
@@ -138,9 +151,8 @@ public final class PlotWindow extends JFrame {
         side.add(session);
         side.add(Box.createVerticalStrut(8));
 
-        final JPanel cursorPanel = leftAligned(new JPanel(new BorderLayout()));
-        cursorPanel.setBorder(BorderFactory.createTitledBorder("Cursor"));
-        cursorPanel.add(cursorInfo, BorderLayout.CENTER);
+        final JPanel cursorPanel = new TitledColumn("Cursor");
+        cursorPanel.add(cursorInfo);
         side.add(cursorPanel);
         side.add(Box.createVerticalStrut(8));
 
@@ -190,13 +202,13 @@ public final class PlotWindow extends JFrame {
      * centred by default, labels start on the left: mixed in one column, the
      * labels were pushed to the right and cut off there.
      */
-    private static <T extends JComponent> T leftAligned(final T component) {
+    static <T extends JComponent> T leftAligned(final T component) {
         component.setAlignmentX(Component.LEFT_ALIGNMENT);
         return component;
     }
 
-    /** A titled box as wide as the side panel, its rows left-aligned below each other. */
-    private static final class TitledColumn extends JPanel {
+    /** A titled box as wide as its column and as high as its rows, which are left-aligned below each other. */
+    static final class TitledColumn extends JPanel {
         private static final long serialVersionUID = 1L;
 
         TitledColumn(final String title) {

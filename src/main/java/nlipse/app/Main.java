@@ -52,7 +52,7 @@ public final class Main {
                 // The cross-platform look and feel remains available.
             }
             final PlotConfig offered = initialConfig();
-            final PlotConfig config = SetupDialog.showDialog(null, offered);
+            final PlotConfig config = SetupDialog.showDialog(offered);
             if (config == null) {
                 return;
             }

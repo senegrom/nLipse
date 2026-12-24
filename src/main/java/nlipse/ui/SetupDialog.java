@@ -4,10 +4,7 @@ import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
-import java.awt.Frame;
-import java.awt.GridBagConstraints;
-import java.awt.GridBagLayout;
-import java.awt.Insets;
+import java.awt.Window;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
 import java.util.ArrayList;
@@ -68,18 +65,19 @@ public final class SetupDialog extends JDialog {
     /** The family the form currently shows; picking it again keeps its settings. */
     private CurveType appliedFamily;
 
-    SetupDialog(final Frame owner, final PlotConfig initial) {
-        super(owner, "nLipse Setup", true);
+    SetupDialog(final PlotConfig initial) {
+        // As a Window: in place of a null Frame Swing makes a hidden one the owner, and Windows
+        // has no button in the taskbar for an owned window
+        super((Window) null, "nLipse Setup", ModalityType.APPLICATION_MODAL);
         setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         initialise(initial);
         buildUi();
-        pack();
+        PlotWindow.packOnScreen(this);
         setMinimumSize(getSize());
-        setLocationRelativeTo(owner);
     }
 
-    public static PlotConfig showDialog(final Frame owner, final PlotConfig initial) {
-        final SetupDialog dialog = new SetupDialog(owner, initial);
+    public static PlotConfig showDialog(final PlotConfig initial) {
+        final SetupDialog dialog = new SetupDialog(initial);
         dialog.setVisible(true);
         return dialog.result;
     }
@@ -137,14 +135,10 @@ public final class SetupDialog extends JDialog {
                 updateCurvePresentation(selected, selected.defaultParameter());
             }
         });
-        form.add(labelledRow("Curve family:", curveType));
-        curveDescription.setBorder(BorderFactory.createEmptyBorder(2, 8, 2, 8));
-        curveDescription.setAlignmentX(Component.LEFT_ALIGNMENT);
+        form.add(row(new JLabel("Curve family:"), curveType));
+        curveDescription.setBorder(BorderFactory.createEmptyBorder(2, 5, 2, 5));
         form.add(curveDescription);
-        final JPanel parameterRow = rowPanel();
-        parameterRow.add(familyParameterLabel);
-        parameterRow.add(familyParameter);
-        form.add(parameterRow);
+        form.add(row(familyParameterLabel, familyParameter));
         familyParameter.addActionListener(event -> refreshParameterExplanation());
         familyParameter.addFocusListener(new FocusAdapter() {
             @Override
@@ -154,10 +148,9 @@ public final class SetupDialog extends JDialog {
         });
         form.add(Box.createVerticalStrut(7));
 
-        final JPanel focusPanel = new JPanel(new BorderLayout(5, 5));
+        final JPanel focusPanel = PlotWindow.leftAligned(new JPanel(new BorderLayout(5, 5)));
         focusPanel.setBorder(BorderFactory.createTitledBorder("Focus points"));
         focusPanel.add(new JScrollPane(focusTable), BorderLayout.CENTER);
-        final JPanel focusButtons = rowPanel();
         final JButton add = new JButton("Add");
         final JButton remove = new JButton("Remove selected");
         add.addActionListener(event -> {
@@ -170,41 +163,25 @@ public final class SetupDialog extends JDialog {
             focusModel.addRow(new Object[]{"0", "0", "1"});
         });
         remove.addActionListener(event -> removeSelectedFoci());
-        focusButtons.add(add);
-        focusButtons.add(remove);
-        focusPanel.add(focusButtons, BorderLayout.SOUTH);
+        focusPanel.add(row(add, remove), BorderLayout.SOUTH);
         form.add(focusPanel);
         form.add(Box.createVerticalStrut(7));
 
-        final JPanel distancePanel = new JPanel(new GridBagLayout());
-        distancePanel.setBorder(BorderFactory.createTitledBorder("Field levels"));
-        final GridBagConstraints constraints = constraints();
-        addGrid(distancePanel, constraints, 0, 0, new JLabel("Min:"));
-        addGrid(distancePanel, constraints, 1, 0, distanceMin);
-        addGrid(distancePanel, constraints, 2, 0, new JLabel("Max:"));
-        addGrid(distancePanel, constraints, 3, 0, distanceMax);
-        addGrid(distancePanel, constraints, 4, 0, new JLabel("Count:"));
-        addGrid(distancePanel, constraints, 5, 0, curveCount);
+        final JPanel distancePanel = new PlotWindow.TitledColumn("Field levels");
+        distancePanel.add(row(new JLabel("Min:"), distanceMin, new JLabel("Max:"), distanceMax,
+                new JLabel("Count:"), curveCount));
         form.add(distancePanel);
         form.add(Box.createVerticalStrut(7));
 
-        final JPanel viewportPanel = new JPanel(new GridBagLayout());
-        viewportPanel.setBorder(BorderFactory.createTitledBorder("Initial viewport"));
-        addGrid(viewportPanel, constraints, 0, 0, new JLabel("X:"));
-        addGrid(viewportPanel, constraints, 1, 0, xMin);
-        addGrid(viewportPanel, constraints, 2, 0, new JLabel("to"));
-        addGrid(viewportPanel, constraints, 3, 0, xMax);
-        addGrid(viewportPanel, constraints, 0, 1, new JLabel("Y:"));
-        addGrid(viewportPanel, constraints, 1, 1, yMin);
-        addGrid(viewportPanel, constraints, 2, 1, new JLabel("to"));
-        addGrid(viewportPanel, constraints, 3, 1, yMax);
-        addGrid(viewportPanel, constraints, 4, 0, new JLabel("The plot shows at least this region."));
+        final JPanel viewportPanel = new PlotWindow.TitledColumn("Initial viewport");
+        viewportPanel.add(row(new JLabel("X:"), xMin, new JLabel("to"), xMax,
+                new JLabel("The plot shows at least this region.")));
+        viewportPanel.add(Box.createVerticalStrut(4));
+        viewportPanel.add(row(new JLabel("Y:"), yMin, new JLabel("to"), yMax));
         form.add(viewportPanel);
         form.add(Box.createVerticalStrut(7));
 
-        final JPanel options = new JPanel();
-        options.setLayout(new BoxLayout(options, BoxLayout.Y_AXIS));
-        options.setBorder(BorderFactory.createTitledBorder("Display"));
+        final JPanel options = new PlotWindow.TitledColumn("Display");
         options.add(showBackground);
         options.add(showExtrema);
         options.add(antiAlias);
@@ -329,28 +306,11 @@ public final class SetupDialog extends JDialog {
         return parsed;
     }
 
-    private static JPanel labelledRow(final String label, final Component component) {
-        final JPanel row = rowPanel();
-        row.add(new JLabel(label));
-        row.add(component);
+    private static JPanel row(final Component... components) {
+        final JPanel row = PlotWindow.leftAligned(new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0)));
+        for (final Component component : components) {
+            row.add(component);
+        }
         return row;
-    }
-
-    private static JPanel rowPanel() {
-        return new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
-    }
-
-    private static GridBagConstraints constraints() {
-        final GridBagConstraints constraints = new GridBagConstraints();
-        constraints.insets = new Insets(2, 4, 2, 4);
-        constraints.anchor = GridBagConstraints.WEST;
-        return constraints;
-    }
-
-    private static void addGrid(final JPanel panel, final GridBagConstraints constraints,
-            final int x, final int y, final Component component) {
-        constraints.gridx = x;
-        constraints.gridy = y;
-        panel.add(component, constraints);
     }
 }

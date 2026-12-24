@@ -1,10 +1,17 @@
 package nlipse.ui;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.Component;
+import java.awt.Container;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
+import javax.swing.JPanel;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import nlipse.model.CurveType;
@@ -113,6 +120,61 @@ class SetupDialogIT {
         });
     }
 
+    /** The description and the Display box began in the middle, the fields of the two boxes stood there. */
+    @Test
+    void allRowsStandFlushLeft() throws Exception {
+        withDialog(CurveType.POWER_MEAN, 1, dialog -> {
+            final Container form = (Container) dialog.getContentPane().getComponent(0);
+            final int width = form.getWidth();
+            for (final Component row : form.getComponents()) {
+                assertEquals(0, row.getX(), "left edge of " + row);
+            }
+            for (final JTextField first : List.of(dialog.familyParameter, dialog.distanceMin)) {
+                final int left = SwingUtilities.convertPoint(first, 0, 0, form).x;
+                assertTrue(left < width / 4, "a field at " + left + " of " + width);
+            }
+            assertTrue(Arrays.stream(form.getComponents()).filter(row -> row.getWidth() == width).count() >= 4,
+                    "the four boxes are as wide as the dialog");
+        });
+    }
+
+    /**
+     * On a screen of 1280 by 720 "Open plot" lay behind the taskbar: the dialog needs up to 735
+     * pixels and has 672 there. It gets no higher than the screen, and its table gives way.
+     */
+    @Test
+    void onALowScreenTheTableGivesWay() throws Exception {
+        withDialog(CurveType.POWER_MEAN, 1, dialog -> {
+            final int missing = 735 - 672;
+            final Container form = (Container) dialog.getContentPane().getComponent(0);
+            final Component foci = SwingUtilities.getAncestorOfClass(JPanel.class, dialog.focusTable);
+            // Without the window, which has its natural height only where the screen is high enough
+            form.setSize(form.getPreferredSize());
+            form.validate();
+            final int[] heights = Arrays.stream(form.getComponents()).mapToInt(row ->
+                    row == foci ? row.getHeight() - missing : row.getHeight()).toArray();
+            form.setSize(form.getWidth(), form.getHeight() - missing);
+            form.validate();
+
+            assertArrayEquals(heights, Arrays.stream(form.getComponents()).mapToInt(Component::getHeight).toArray());
+            final Component last = form.getComponent(form.getComponentCount() - 1);
+            assertTrue(last.getY() + last.getHeight() <= form.getHeight(), last + " ends below " + form.getHeight());
+            final int rows = dialog.focusTable.getParent().getHeight() / dialog.focusTable.getRowHeight();
+            assertTrue(rows >= 3, "room for " + rows + " foci");
+        });
+    }
+
+    @Test
+    void theDialogStaysOnTheScreen() throws Exception {
+        withDialog(CurveType.POWER_MEAN, 1, dialog -> PlotWindowIT.assertInTheMiddleOfTheScreen(dialog.getBounds()));
+    }
+
+    /** Swing gave it a hidden owner, and Windows has no button in the taskbar for an owned window. */
+    @Test
+    void theDialogHasNoOwner() throws Exception {
+        withDialog(dialog -> assertNull(dialog.getOwner()));
+    }
+
     private static void withDialog(final Consumer<SetupDialog> action) throws Exception {
         final PlotConfig defaults = PlotConfig.defaults();
         withDialog(defaults.curveType(), defaults.familyParameter(), action);
@@ -127,7 +189,7 @@ class SetupDialogIT {
                     defaults.distanceMin(), defaults.distanceMax(), defaults.curveCount(),
                     defaults.viewport(), defaults.showBackground(), defaults.showExtrema(),
                     defaults.antiAlias(), defaults.logSpacing(), defaults.showLegend());
-            final SetupDialog dialog = new SetupDialog(null, config);
+            final SetupDialog dialog = new SetupDialog(config);
             try {
                 action.accept(dialog);
             } finally {

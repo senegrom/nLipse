@@ -5,10 +5,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.Dimension;
 import java.awt.Frame;
+import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.List;
+import javax.swing.Box;
+import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
@@ -56,6 +60,58 @@ class PlotWindowIT {
             assertEquals(1, lefts.stream().distinct().count(), "left edges " + lefts);
             assertEquals(1, widths.stream().distinct().count(), "widths " + widths);
         });
+    }
+
+    /** The line of text in the Cursor box took a third of the height that a large window has to spare. */
+    @Test
+    void onlyTheFocusTableTakesTheSpareHeight() throws Exception {
+        withWindow(view -> {
+            // Not by way of the window, which Windows makes no higher than the screen
+            final JPanel side = sidePanel(view);
+            side.setSize(side.getWidth(), side.getPreferredSize().height + 200);
+            side.validate();
+            final Component foci = SwingUtilities.getAncestorOfClass(JPanel.class, view.focusTable);
+            for (final Component box : side.getComponents()) {
+                if (box instanceof JPanel && box != foci) {
+                    assertEquals(box.getPreferredSize().height, box.getHeight(), box.toString());
+                }
+            }
+        });
+    }
+
+    /** "Restore down" gave a window of 720 by 500 in the corner of the screen, more than half of it side panel. */
+    @Test
+    void theRestoredWindowHasRoomForThePlot() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            final PlotWindow view = new PlotWindow(new PlotModel(PlotConfig.defaults()).snapshot(), "restored");
+            try {
+                assertInTheMiddleOfTheScreen(view.getBounds());
+                assertTrue(view.canvas.getWidth() > 600 && view.canvas.getHeight() > 500, "plot " + view.canvas.getSize());
+            } finally {
+                view.dispose();
+            }
+        });
+    }
+
+    @Test
+    void aWindowIsNoLargerThanTheScreen() throws Exception {
+        SwingUtilities.invokeAndWait(() -> {
+            final JDialog dialog = new JDialog();
+            try {
+                dialog.add(Box.createRigidArea(new Dimension(20_000, 20_000)));
+                PlotWindow.packOnScreen(dialog);
+                assertInTheMiddleOfTheScreen(dialog.getBounds());
+            } finally {
+                dialog.dispose();
+            }
+        });
+    }
+
+    static void assertInTheMiddleOfTheScreen(final Rectangle window) {
+        final Rectangle free = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+        assertTrue(free.contains(window), window + " on " + free);
+        assertEquals(free.getCenterX(), window.getCenterX(), 1, window + " on " + free);
+        assertEquals(free.getCenterY(), window.getCenterY(), 1, window + " on " + free);
     }
 
     /** The label with the family's HTML text, wherever it sits in the panel. */
