@@ -26,6 +26,7 @@ import javax.swing.JComponent;
 import javax.swing.JFileChooser;
 import javax.swing.JOptionPane;
 import javax.swing.JSlider;
+import javax.swing.JTable;
 import javax.swing.JTextField;
 import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
@@ -173,6 +174,10 @@ public final class PlotController implements AutoCloseable {
     private boolean closeAfterExport;
 
     private int draggingFocus = -1;
+    /** The dragged focus and the pointer as they were at the press, for it may be grabbed beside its middle. */
+    private Focus grabbed;
+    private double grabX;
+    private double grabY;
     private boolean panning;
     private int panStartX;
     private int panStartY;
@@ -375,7 +380,7 @@ public final class PlotController implements AutoCloseable {
                     return;
                 }
                 if (hit >= 0) {
-                    draggingFocus = hit;
+                    grabFocus(hit, event);
                     selectFocus(hit);
                 } else if (canvas.getWidth() >= 2 && canvas.getHeight() >= 2) {
                     if (model.getFocusCount() >= PlotConfig.MAX_FOCI) {
@@ -385,7 +390,7 @@ public final class PlotController implements AutoCloseable {
                     final int index = model.addFocus(new Focus(
                             viewport.worldX(event.getX(), canvas.getWidth()),
                             viewport.worldY(event.getY(), canvas.getHeight()), 1));
-                    draggingFocus = index;
+                    grabFocus(index, event);
                     refreshCursorField();
                     syncTableFromModel();
                     markRangeAdjustment(RangeAdjustment.CLAMP);
@@ -395,18 +400,10 @@ public final class PlotController implements AutoCloseable {
 
             @Override
             public void mouseReleased(final MouseEvent event) {
-                if (panning) {
-                    panning = false;
-                    panStartView = null;
-                    canvas.commitPanPreview();
-                    previewTimer.stop();
-                    fullTimer.stop();
-                    requestFullRender();
-                } else if (draggingFocus >= 0) {
-                    draggingFocus = -1;
-                    previewTimer.stop();
-                    fullTimer.stop();
-                    requestFullRender();
+                endPan();
+                // The left button may still hold a focus when the wheel has been clicked or has panned the view
+                if (!SwingUtilities.isMiddleMouseButton(event)) {
+                    endFocusDrag();
                 }
             }
 
@@ -436,9 +433,12 @@ public final class PlotController implements AutoCloseable {
                 } else if (draggingFocus >= 0 && draggingFocus < model.getFocusCount()
                         && canvas.getWidth() >= 2 && canvas.getHeight() >= 2) {
                     final Viewport viewport = model.getViewport();
-                    model.setFocusPosition(draggingFocus,
-                            viewport.worldX(event.getX(), canvas.getWidth()),
-                            viewport.worldY(event.getY(), canvas.getHeight()));
+                    final double x = dragged(grabbed.x(), grabX, viewport.worldX(event.getX(), canvas.getWidth()));
+                    final double y = dragged(grabbed.y(), grabY, viewport.worldY(event.getY(), canvas.getHeight()));
+                    if (!Double.isFinite(x) || !Double.isFinite(y)) {
+                        return;
+                    }
+                    model.setFocusPosition(draggingFocus, x, y);
                     refreshCursorField();
                     syncFocusRow(draggingFocus);
                     markRangeAdjustment(RangeAdjustment.CLAMP);
@@ -456,12 +456,45 @@ public final class PlotController implements AutoCloseable {
         canvas.addMouseWheelListener(this::zoom);
     }
 
+    private void grabFocus(final int index, final MouseEvent event) {
+        final Viewport viewport = model.getViewport();
+        draggingFocus = index;
+        grabbed = model.getFocus(index);
+        grabX = viewport.worldX(event.getX(), view.canvas.getWidth());
+        grabY = viewport.worldY(event.getY(), view.canvas.getHeight());
+    }
+
+    /**
+     * A coordinate of the dragged focus, as far from the pointer as it was at the press. The sum is
+     * rounded, so with the pointer where it was at the press it is the old number instead.
+     */
+    private static double dragged(final double focus, final double pressed, final double pointer) {
+        return pointer == pressed ? focus : pointer + (focus - pressed);
+    }
+
+    private void endFocusDrag() {
+        if (draggingFocus >= 0) {
+            draggingFocus = -1;
+            requestFullRender();
+        }
+    }
+
+    private void endPan() {
+        if (panning) {
+            panning = false;
+            panStartView = null;
+            view.canvas.commitPanPreview();
+            requestFullRender();
+        }
+    }
+
     private void installKeyboardBindings() {
         final PlotCanvas canvas = view.canvas;
         final InputMap inputMap = canvas.getInputMap(JComponent.WHEN_FOCUSED);
         final ActionMap actionMap = canvas.getActionMap();
         bind(inputMap, actionMap, KeyEvent.VK_DELETE, 0, "delete", () ->
                 removeFocusAt(model.getSelectedFocusIndex()));
+        bindDelete(view.focusTable, () -> removeFocusAt(view.focusTable.getSelectedRow()));
         bindNudge(inputMap, actionMap, KeyEvent.VK_LEFT, 0, -NUDGE_STEP, 0);
         bindNudge(inputMap, actionMap, KeyEvent.VK_RIGHT, 0, NUDGE_STEP, 0);
         bindNudge(inputMap, actionMap, KeyEvent.VK_UP, 0, 0, NUDGE_STEP);
@@ -487,6 +520,13 @@ public final class PlotController implements AutoCloseable {
             @Override
             public void windowClosed(final WindowEvent event) {
                 close();
+            }
+
+            @Override
+            public void windowDeactivated(final WindowEvent event) {
+                // The box or window that has come up gets the release, and the plot never hears of it
+                endPan();
+                endFocusDrag();
             }
         });
     }
@@ -742,6 +782,8 @@ public final class PlotController implements AutoCloseable {
     }
 
     private void exportFailed(final String format, final Throwable failure) {
+        // The plot is still drawn behind the box, and its status line would name this export as a running one
+        activeExport = null;
         showExportError(format, failure);
         exportSettled();
     }
@@ -796,6 +838,18 @@ public final class PlotController implements AutoCloseable {
         });
     }
 
+    /**
+     * Has Delete remove foci from their table. While a number is typed into a cell the table
+     * keeps the keyboard, and then the key is not meant for the row.
+     */
+    static void bindDelete(final JTable table, final Runnable removal) {
+        bind(table.getInputMap(JComponent.WHEN_FOCUSED), table.getActionMap(), KeyEvent.VK_DELETE, 0, "delete", () -> {
+            if (!table.isEditing()) {
+                removal.run();
+            }
+        });
+    }
+
     private static void bind(final InputMap inputMap, final ActionMap actionMap,
             final int keyCode, final int modifiers, final String name, final Runnable action) {
         inputMap.put(KeyStroke.getKeyStroke(keyCode, modifiers), name);
@@ -833,7 +887,9 @@ public final class PlotController implements AutoCloseable {
     private void zoom(final MouseWheelEvent event) {
         final int width = view.canvas.getWidth();
         final int height = view.canvas.getHeight();
-        if (width < 2 || height < 2) {
+        // The wheel is also the button that pans, and turns easily while it is held down. The
+        // next move of the pan would take the zoom back
+        if (panning || width < 2 || height < 2) {
             return;
         }
         final double scale = Math.pow(ZOOM_STEP, -event.getPreciseWheelRotation());
@@ -872,7 +928,7 @@ public final class PlotController implements AutoCloseable {
     private void selectFocus(final int index) {
         model.setSelectedFocusIndex(index);
         suppressTable = true;
-        view.focusTable.setRowSelectionInterval(index, index);
+        view.selectFocusRow(index);
         suppressTable = false;
         requestInteractiveRender();
     }

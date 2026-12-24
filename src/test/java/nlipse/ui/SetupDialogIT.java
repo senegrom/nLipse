@@ -8,9 +8,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.event.KeyEvent;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
+import javax.swing.JButton;
 import javax.swing.JPanel;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
@@ -61,6 +63,64 @@ class SetupDialogIT {
             dialog.removeSelectedFoci();
             assertRows(dialog, 2, 20);
         });
+    }
+
+    /** The key opened an editor and beeped, and the button was there for nothing without a selection. */
+    @Test
+    void deleteRemovesTheSelectedRowsAndTheButtonNeedsSome() throws Exception {
+        withDialog(dialog -> {
+            final JButton remove = button(dialog, "Remove selected");
+            assertFalse(remove.isEnabled());
+            edit(dialog, 0, "99");
+            dialog.focusTable.setRowSelectionInterval(0, 1);
+            assertTrue(remove.isEnabled());
+            PlotControllerInteractionIT.press(dialog.focusTable, KeyEvent.VK_DELETE);
+            assertRows(dialog, 1, 10, 2, 20, 3, 30);
+
+            dialog.focusTable.getCellEditor().cancelCellEditing();
+            PlotControllerInteractionIT.press(dialog.focusTable, KeyEvent.VK_DELETE);
+            assertRows(dialog, 3, 30);
+            assertFalse(remove.isEnabled());
+            assertEquals(-1, dialog.focusTable.getSelectionModel().getLeadSelectionIndex(),
+                    "a digit typed next would replace a number in the row beside");
+        });
+    }
+
+    /** The digit was appended to the old number. */
+    @Test
+    void aDigitTypedOverANumberReplacesIt() throws Exception {
+        withDialog(dialog -> FiniteNumberCellEditorTest.assertADigitReplacesTheNumber(dialog.focusTable));
+    }
+
+    /** Added to a long table it lay below the edge, and "Add" seemed to do nothing. */
+    @Test
+    void anAddedRowIsInSight() throws Exception {
+        withDialog(dialog -> {
+            final JButton add = button(dialog, "Add");
+            // Without the window, whose table has hardly a row in sight on a very low screen
+            final Container form = (Container) dialog.getContentPane().getComponent(0);
+            form.setSize(form.getPreferredSize());
+            form.validate();
+            for (int row = 3; row < 20; row++) {
+                add.doClick(0);
+                form.validate();
+                assertTrue(dialog.focusTable.getVisibleRect().contains(dialog.focusTable.getCellRect(row, 0, true)),
+                        "row " + row + " is not within " + dialog.focusTable.getVisibleRect());
+            }
+        });
+    }
+
+    private static JButton button(final Container container, final String text) {
+        for (final Component child : container.getComponents()) {
+            if (child instanceof JButton button && text.equals(button.getText())) {
+                return button;
+            }
+            final JButton found = child instanceof Container inner ? button(inner, text) : null;
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
     }
 
     private static void edit(final SetupDialog dialog, final int row, final String text) {

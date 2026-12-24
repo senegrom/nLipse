@@ -25,6 +25,7 @@ import javax.swing.JTable;
 import javax.swing.JTextField;
 import javax.swing.ListSelectionModel;
 import javax.swing.SwingConstants;
+import javax.swing.SwingUtilities;
 import javax.swing.WindowConstants;
 import javax.swing.table.DefaultTableModel;
 import nlipse.model.CurveType;
@@ -60,6 +61,7 @@ public final class PlotWindow extends JFrame {
         }
     };
     final JTable focusTable = new JTable(focusTableModel);
+    private final JScrollPane tableScroll = new JScrollPane(focusTable);
     final JButton addFocus = new JButton("Add");
     final JButton removeFocus = new JButton("Remove");
     final JButton fitDistance = new JButton("Fit levels");
@@ -158,15 +160,24 @@ public final class PlotWindow extends JFrame {
 
         focusTable.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         focusTable.setRowHeight(22);
-        focusTable.setDefaultEditor(Object.class, new FiniteNumberCellEditor());
+        FiniteNumberCellEditor.install(focusTable);
         final JPanel focusPanel = leftAligned(new JPanel(new BorderLayout(5, 5)));
         focusPanel.setBorder(BorderFactory.createTitledBorder("Focus points"));
-        final JScrollPane tableScroll = new JScrollPane(focusTable);
         tableScroll.setPreferredSize(new Dimension(275, 210));
+        // It would keep the wheel to itself even with all its rows in sight
+        tableScroll.addMouseWheelListener(event -> {
+            if (!tableScroll.getVerticalScrollBar().isVisible()) {
+                focusPanel.dispatchEvent(SwingUtilities.convertMouseEvent(tableScroll, event, focusPanel));
+            }
+        });
         focusPanel.add(tableScroll, BorderLayout.CENTER);
         final JPanel focusButtons = rowPanel();
         focusButtons.add(addFocus);
         focusButtons.add(removeFocus);
+        removeFocus.setEnabled(false);
+        // The last focus cannot be removed
+        focusTable.getSelectionModel().addListSelectionListener(event -> removeFocus.setEnabled(
+                focusTable.getSelectedRow() >= 0 && focusTable.getRowCount() > 1));
         focusPanel.add(focusButtons, BorderLayout.SOUTH);
         side.add(focusPanel);
         side.add(Box.createVerticalStrut(8));
@@ -274,9 +285,24 @@ public final class PlotWindow extends JFrame {
                     EditableNumbers.format(focus.y()), EditableNumbers.format(focus.weight())});
         }
         if (selectedIndex >= 0 && selectedIndex < foci.size()) {
-            focusTable.setRowSelectionInterval(selectedIndex, selectedIndex);
+            selectFocusRow(selectedIndex);
         } else {
             focusTable.clearSelection();
+        }
+    }
+
+    /**
+     * Selects a focus and scrolls to its row. The side panel moves along only if it shows two
+     * thirds of the table: on a small screen, where it shows less, every click in the plot
+     * would push the controls above the table out of sight.
+     */
+    void selectFocusRow(final int index) {
+        final boolean tableInSight = tableScroll.getVisibleRect().height > tableScroll.getHeight() * 2 / 3;
+        focusTable.setRowSelectionInterval(index, index);
+        final Rectangle row = focusTable.getCellRect(index, 0, true);
+        focusTable.scrollRectToVisible(row);
+        if (tableInSight) {
+            tableScroll.scrollRectToVisible(SwingUtilities.convertRectangle(focusTable, row, tableScroll));
         }
     }
 

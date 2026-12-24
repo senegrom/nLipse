@@ -94,7 +94,7 @@ public final class SetupDialog extends JDialog {
         }
         focusTable.setRowHeight(22);
         // The main window's editor: an invalid number is marked and never committed.
-        focusTable.setDefaultEditor(Object.class, new FiniteNumberCellEditor());
+        FiniteNumberCellEditor.install(focusTable);
         focusTable.setPreferredScrollableViewportSize(new Dimension(285, 165));
 
         distanceMin.setText(EditableNumbers.format(initial.distanceMin()));
@@ -161,8 +161,13 @@ public final class SetupDialog extends JDialog {
                 return;
             }
             focusModel.addRow(new Object[]{"0", "0", "1"});
+            focusTable.scrollRectToVisible(focusTable.getCellRect(focusModel.getRowCount() - 1, 0, true));
         });
         remove.addActionListener(event -> removeSelectedFoci());
+        PlotController.bindDelete(focusTable, this::removeSelectedFoci);
+        remove.setEnabled(false);
+        focusTable.getSelectionModel().addListSelectionListener(event ->
+                remove.setEnabled(focusTable.getSelectedRow() >= 0));
         focusPanel.add(row(add, remove), BorderLayout.SOUTH);
         form.add(focusPanel);
         form.add(Box.createVerticalStrut(7));
@@ -224,6 +229,11 @@ public final class SetupDialog extends JDialog {
         for (int index = rows.length - 1; index >= 0; index--) {
             focusModel.removeRow(focusTable.convertRowIndexToModel(rows[index]));
         }
+        // The next key typed must not change a number: the row beside now has the mark of the
+        // keyboard, and from the button, which is off, the keyboard goes on to the levels
+        focusTable.getSelectionModel().setAnchorSelectionIndex(-1);
+        focusTable.getSelectionModel().setLeadSelectionIndex(-1);
+        focusTable.requestFocusInWindow();
     }
 
     private void updateCurvePresentation(final CurveType selected, final double parameter) {

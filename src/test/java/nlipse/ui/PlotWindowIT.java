@@ -1,6 +1,7 @@
 package nlipse.ui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.Component;
@@ -9,15 +10,20 @@ import java.awt.Dimension;
 import java.awt.Frame;
 import java.awt.GraphicsEnvironment;
 import java.awt.Rectangle;
+import java.awt.event.MouseEvent;
+import java.awt.event.MouseWheelEvent;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import javax.swing.Box;
+import javax.swing.JComponent;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
 import nlipse.model.CurveType;
+import nlipse.model.Focus;
 import nlipse.model.PlotConfig;
 import nlipse.model.PlotModel;
 import org.junit.jupiter.api.Test;
@@ -77,6 +83,87 @@ class PlotWindowIT {
                 }
             }
         });
+    }
+
+    /** Over the table the wheel did nothing, also with all foci in sight and the panel longer than the window. */
+    @Test
+    void theWheelOverAShortTableScrollsThePanel() throws Exception {
+        withWindow(view -> {
+            final JScrollPane table = (JScrollPane) view.focusTable.getParent().getParent();
+            final JScrollPane panel = (JScrollPane) sidePanel(view).getParent().getParent();
+            setFoci(view, 3, -1);
+            wheel(view.focusTable);
+            assertTrue(panel.getVerticalScrollBar().getValue() > 0, "the panel stands still");
+
+            panel.getVerticalScrollBar().setValue(0);
+            setFoci(view, 30, -1);
+            wheel(view.focusTable);
+            assertTrue(table.getVerticalScrollBar().getValue() > 0, "the table stands still");
+            assertEquals(0, panel.getVerticalScrollBar().getValue());
+        });
+    }
+
+    /**
+     * The last row can lie at the lower end of the table and that below the edge of the panel. On
+     * a small screen, where the panel shows little of the table, the panel must stay, or the first
+     * click in the plot would push the curve family out of sight.
+     */
+    @Test
+    void thePanelMovesForARowIfItShowsMostOfTheTable() throws Exception {
+        withWindow(view -> {
+            view.setSize(1100, 500);
+            setFoci(view, 30, -1);
+            final JPanel side = sidePanel(view);
+            final JScrollPane panel = (JScrollPane) side.getParent().getParent();
+            final JComponent table = (JComponent) view.focusTable.getParent().getParent();
+            final int most = table.getHeight() * 2 / 3;
+            final int mostShown = SwingUtilities.convertPoint(table, 0, most, side).y
+                    - panel.getViewport().getHeight();
+            panel.getVerticalScrollBar().setValue(mostShown + 1);
+            assertEquals(most + 1, table.getVisibleRect().height);
+            view.selectFocusRow(29);
+            assertTrue(view.focusTable.getVisibleRect().contains(view.focusTable.getCellRect(29, 0, true)),
+                    "the row is out of sight: " + view.focusTable.getVisibleRect());
+
+            panel.getVerticalScrollBar().setValue(mostShown);
+            view.selectFocusRow(28);
+            assertEquals(mostShown, panel.getVerticalScrollBar().getValue(), "the panel leaves the other controls");
+        });
+    }
+
+    /** The digit was appended to the old number. */
+    @Test
+    void aDigitTypedOverANumberReplacesIt() throws Exception {
+        withWindow(view -> {
+            setFoci(view, 3, -1);
+            FiniteNumberCellEditorTest.assertADigitReplacesTheNumber(view.focusTable);
+        });
+    }
+
+    /** "Remove" did nothing without a selection, and it never removes the last focus. */
+    @Test
+    void removeIsEnabledWhenThereIsAFocusToRemove() throws Exception {
+        withWindow(view -> {
+            assertFalse(view.removeFocus.isEnabled());
+            setFoci(view, 2, 1);
+            assertTrue(view.removeFocus.isEnabled());
+            view.focusTable.clearSelection();
+            assertFalse(view.removeFocus.isEnabled());
+            setFoci(view, 1, 0);
+            assertFalse(view.removeFocus.isEnabled());
+            setFoci(view, 2, 0);
+            assertTrue(view.removeFocus.isEnabled());
+        });
+    }
+
+    private static void setFoci(final PlotWindow view, final int count, final int selected) {
+        view.setFocusRows(Collections.nCopies(count, new Focus(0, 0, 1)), selected);
+        view.validate();
+    }
+
+    private static void wheel(final Component target) {
+        target.dispatchEvent(new MouseWheelEvent(target, MouseEvent.MOUSE_WHEEL, System.currentTimeMillis(),
+                0, 5, 5, 0, false, MouseWheelEvent.WHEEL_UNIT_SCROLL, 3, 1));
     }
 
     /** "Restore down" gave a window of 720 by 500 in the corner of the screen, more than half of it side panel. */

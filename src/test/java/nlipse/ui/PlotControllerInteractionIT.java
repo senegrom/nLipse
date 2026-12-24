@@ -1,16 +1,22 @@
 package nlipse.ui;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.Frame;
+import java.awt.Point;
+import java.awt.Rectangle;
 import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
+import java.awt.event.WindowEvent;
+import java.awt.event.WindowListener;
 import java.beans.PropertyChangeListener;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -18,8 +24,15 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntConsumer;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
+import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JDialog;
+import javax.swing.JFileChooser;
+import javax.swing.JTable;
+import javax.swing.JViewport;
+import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
 import nlipse.model.CurveType;
@@ -532,6 +545,211 @@ class PlotControllerInteractionIT {
         });
     }
 
+    /** Grabbed beside its middle, a focus jumped to the pointer: a move by one pixel made (1.93, 0.02) of (2, 0). */
+    @Test
+    void aGrabbedFocusDoesNotJump() throws Exception {
+        withPlot(PlotConfig.defaults(), (model, view, controller, fullRenders) -> step(fullRenders, () -> {
+            final Focus grabbed = model.getFocus(0);
+            final Viewport shown = model.getViewport();
+            final double pixel = (shown.xMax() - shown.xMin()) / (view.canvas.getWidth() - 1);
+            final int x = (int) shown.pixelX(grabbed.x(), view.canvas.getWidth()) - 8;
+            final int y = (int) shown.pixelY(grabbed.y(), view.canvas.getHeight()) - 4;
+            mouse(view, MouseEvent.MOUSE_PRESSED, x, y);
+            mouse(view, MouseEvent.MOUSE_DRAGGED, x + 1, y + 30);
+            assertEquals(grabbed.x() + pixel, model.getFocus(0).x(), 1e-9);
+            assertEquals(grabbed.y() - 30 * pixel, model.getFocus(0).y(), 1e-9);
+            mouse(view, MouseEvent.MOUSE_RELEASED, x + 1, y + 30);
+
+            // A new one has its middle at the pointer from the start
+            mouse(view, MouseEvent.MOUSE_PRESSED, 60, 80);
+            mouse(view, MouseEvent.MOUSE_DRAGGED, 95, 101);
+            assertEquals(new Focus(shown.worldX(95, view.canvas.getWidth()),
+                    shown.worldY(101, view.canvas.getHeight()), 1), model.getFocus(3));
+            mouse(view, MouseEvent.MOUSE_RELEASED, 95, 101);
+        }));
+    }
+
+    /**
+     * A click that trembles gives the focus its old coordinates back. The pointer's and the distance
+     * to it can add up to 0.09999999999999998 instead of 0.1, and the table and a saved setup would
+     * show that.
+     */
+    @Test
+    void aFocusMovedBackHasItsOldCoordinates() throws Exception {
+        final Focus focus = new Focus(0.1, -0.05, 1);
+        withPlot(config(List.of(focus, new Focus(15, 0, 1)), new Viewport(-20, 20, -20, 20)),
+                (model, view, controller, fullRenders) -> step(fullRenders, () -> {
+                    final Point middle = pixel(focus, model, view);
+                    for (int beside = -7; beside <= 7; beside++) {
+                        final int x = middle.x + beside;
+                        final int y = middle.y - beside;
+                        mouse(view, MouseEvent.MOUSE_PRESSED, x, y);
+                        mouse(view, MouseEvent.MOUSE_DRAGGED, x + 1, y);
+                        assertNotEquals(focus.x(), model.getFocus(0).x());
+                        assertEquals(focus.y(), model.getFocus(0).y(), "moved to the side only");
+                        mouse(view, MouseEvent.MOUSE_DRAGGED, x, y);
+                        assertEquals(focus, model.getFocus(0), "grabbed " + beside + " pixels beside its middle");
+                        mouse(view, MouseEvent.MOUSE_RELEASED, x, y);
+                    }
+                }));
+    }
+
+    /** Dragged beyond the edge of a view that reaches to the largest numbers, a focus threw an exception. */
+    @Test
+    void aFocusDraggedBeyondAllNumbersStays() throws Exception {
+        final Focus focus = new Focus(1.2e308, 0, 1);
+        withPlot(config(List.of(focus, new Focus(0, 1e308, 1)), new Viewport(-1.7e308, 1.7e308, -1.7e308, 1.7e308)),
+                (model, view, controller, fullRenders) -> step(fullRenders, () -> {
+                    final Point middle = pixel(focus, model, view);
+                    mouse(view, MouseEvent.MOUSE_PRESSED, middle.x, middle.y);
+                    mouse(view, MouseEvent.MOUSE_DRAGGED, 5 * view.canvas.getWidth(), middle.y);
+                    assertEquals(focus, model.getFocus(0));
+                    mouse(view, MouseEvent.MOUSE_DRAGGED, middle.x - 9, middle.y);
+                    assertNotEquals(focus, model.getFocus(0), "the drag goes on when the pointer is back");
+                    mouse(view, MouseEvent.MOUSE_RELEASED, middle.x - 9, middle.y);
+                }));
+    }
+
+    /**
+     * Released while the wheel button was down as well, a focus went on with that one. A pan or a
+     * mere click of the wheel in between must not end its drag, though.
+     */
+    @Test
+    void theLeftButtonHoldsAFocusUntilItIsReleased() throws Exception {
+        withPlot(PlotConfig.defaults(), (model, view, controller, fullRenders) -> step(fullRenders, () -> {
+            final Viewport start = model.getViewport();
+            final Point at = pixel(model.getFocus(0), model, view);
+            mouse(view, MouseEvent.MOUSE_PRESSED, at.x, at.y);
+            mouse(view, MouseEvent.MOUSE_PRESSED, MouseEvent.BUTTON2, at.x, at.y);
+            mouse(view, MouseEvent.MOUSE_DRAGGED, MouseEvent.BUTTON2, at.x - 20, at.y);
+            mouse(view, MouseEvent.MOUSE_RELEASED, MouseEvent.BUTTON2, at.x - 20, at.y);
+            final PlotSnapshot panned = model.snapshot();
+            assertNotEquals(start, panned.viewport());
+            mouse(view, MouseEvent.MOUSE_DRAGGED, at.x - 50, at.y);
+            assertNotEquals(panned.foci(), model.getFociCopy(), "the left button has lost the focus");
+            assertEquals(panned.viewport(), model.getViewport());
+
+            mouse(view, MouseEvent.MOUSE_PRESSED, MouseEvent.BUTTON2, at.x - 50, at.y);
+            mouse(view, MouseEvent.MOUSE_RELEASED, at.x - 50, at.y);
+            final List<Focus> dropped = model.getFociCopy();
+            mouse(view, MouseEvent.MOUSE_DRAGGED, MouseEvent.BUTTON2, at.x - 80, at.y);
+            assertEquals(dropped, model.getFociCopy(), "the focus goes on with the wheel button");
+            mouse(view, MouseEvent.MOUSE_RELEASED, MouseEvent.BUTTON2, at.x - 80, at.y);
+        }));
+    }
+
+    /** Turned while the middle button pans, the wheel zoomed until the next move took it back. */
+    @Test
+    void theWheelRestsDuringAPan() throws Exception {
+        withPlot(PlotConfig.defaults(), (model, view, controller, fullRenders) -> step(fullRenders, () -> {
+            mouse(view, MouseEvent.MOUSE_PRESSED, MouseEvent.BUTTON2, 200, 200);
+            mouse(view, MouseEvent.MOUSE_DRAGGED, MouseEvent.BUTTON2, 220, 200);
+            final Viewport panned = model.getViewport();
+            wheel(view, 220, 200, -3);
+            assertEquals(panned, model.getViewport());
+            mouse(view, MouseEvent.MOUSE_RELEASED, MouseEvent.BUTTON2, 220, 200);
+            wheel(view, 220, 200, -3);
+            assertNotEquals(panned, model.getViewport(), "the wheel still rests after the pan");
+        }));
+    }
+
+    /**
+     * The box of a failed export gets the release that should end a drag. The focus or the view
+     * then went along with the next drag of any button.
+     */
+    @Test
+    void aDragEndsWhenAnotherWindowComesUp() throws Exception {
+        withPlot(PlotConfig.defaults(), (model, view, controller, fullRenders) -> {
+            for (final int button : List.of(MouseEvent.BUTTON1, MouseEvent.BUTTON2)) {
+                step(fullRenders, () -> {
+                    final Point at = pixel(model.getFocus(0), model, view);
+                    final PlotSnapshot before = model.snapshot();
+                    mouse(view, MouseEvent.MOUSE_PRESSED, button, at.x, at.y);
+                    mouse(view, MouseEvent.MOUSE_DRAGGED, button, at.x + 10, at.y + 10);
+                    final PlotSnapshot dragged = model.snapshot();
+                    assertNotEquals(before, dragged);
+                    for (final WindowListener listener : view.getWindowListeners()) {
+                        listener.windowDeactivated(new WindowEvent(view, WindowEvent.WINDOW_DEACTIVATED));
+                    }
+                    mouse(view, MouseEvent.MOUSE_DRAGGED, MouseEvent.BUTTON3, at.x + 60, at.y + 60);
+                    assertEquals(dragged, model.snapshot(), "the drag with button " + button + " goes on");
+                });
+            }
+        });
+    }
+
+    /**
+     * The plot is drawn behind the box of a failed export, too. Its status line went on naming the
+     * export, and then nothing changed it any more.
+     */
+    @Test
+    void aFailedExportIsNotNamedAsRunning(@TempDir final Path folder) throws Exception {
+        withPlot(PlotConfig.defaults(), (model, view, controller, fullRenders) -> {
+            SwingUtilities.invokeAndWait(() -> choose(view.exportSvg, folder.resolve("missing").resolve("plot.svg")));
+            final JDialog box = awaitDialog("Export SVG failed");
+            step(fullRenders, view.showExtrema::doClick);
+            SwingUtilities.invokeAndWait(() -> {
+                box.dispose();
+                assertTrue(view.renderInfo.getText().startsWith("Full"), view.renderInfo.getText());
+                assertFalse(view.renderInfo.getText().contains("export"), view.renderInfo.getText());
+            });
+        });
+    }
+
+    /** README and the window promise it, but with the keyboard in the table the key opened an editor. */
+    @Test
+    void deleteInTheTableRemovesTheSelectedFocus() throws Exception {
+        final List<Focus> foci = PlotConfig.defaults().foci();
+        withPlot(PlotConfig.defaults(), (model, view, controller, fullRenders) -> step(fullRenders, () -> {
+            view.focusTable.setRowSelectionInterval(1, 1);
+            view.focusTable.editCellAt(1, 2);
+            press(view.focusTable, KeyEvent.VK_DELETE);
+            assertEquals(foci, model.getFociCopy(), "during an edit the key belongs to the number");
+            view.focusTable.getCellEditor().cancelCellEditing();
+            press(view.focusTable, KeyEvent.VK_DELETE);
+            assertEquals(List.of(foci.get(0), foci.get(2)), model.getFociCopy());
+            press(view.focusTable, KeyEvent.VK_DELETE);
+            assertEquals(2, model.getFocusCount(), "nothing is selected any more");
+        }));
+    }
+
+    /** A focus added or chosen in the plot was selected in the table, but out of sight in a long one. */
+    @Test
+    void theTableShowsTheFocusChosenInThePlot() throws Exception {
+        final List<Focus> many = IntStream.range(0, 40).mapToObj(index -> new Focus(index / 20.0 - 1, 0, 1)).toList();
+        withPlot(config(many, PlotConfig.defaults().viewport()), (model, view, controller, fullRenders) -> {
+            step(fullRenders, () -> {
+                mouse(view, MouseEvent.MOUSE_PRESSED, 60, 80);
+                mouse(view, MouseEvent.MOUSE_RELEASED, 60, 80);
+                assertInSight(view.focusTable, 40);
+            });
+            step(fullRenders, () -> {
+                final Point at = pixel(many.get(0), model, view);
+                mouse(view, MouseEvent.MOUSE_PRESSED, at.x, at.y);
+                mouse(view, MouseEvent.MOUSE_RELEASED, at.x, at.y);
+                assertInSight(view.focusTable, 0);
+            });
+            step(fullRenders, () -> {
+                view.addFocus.doClick();
+                assertInSight(view.focusTable, 41);
+            });
+        });
+    }
+
+    private static void assertInSight(final JTable table, final int row) {
+        assertEquals(row, table.getSelectedRow());
+        final Rectangle shown = ((JViewport) table.getParent()).getViewRect();
+        assertTrue(shown.contains(table.getCellRect(row, 0, true)), "row " + row + " is not within " + shown);
+    }
+
+    /** What a key does to a table that has the keyboard. */
+    static void press(final JTable table, final int key) {
+        final Object action = table.getInputMap(JComponent.WHEN_FOCUSED).get(KeyStroke.getKeyStroke(key, 0));
+        assertNotNull(action, "the table has no use for the key");
+        table.getActionMap().get(action).actionPerformed(
+                new ActionEvent(table, ActionEvent.ACTION_PERFORMED, String.valueOf(action)));
+    }
+
     /** One unit is as many pixels wide as it is high. */
     private static void assertRound(final PlotModel model, final PlotWindow view) {
         final Viewport shown = model.getViewport();
@@ -583,6 +801,46 @@ class PlotControllerInteractionIT {
         action.run();
         closing.stop();
         return title[0];
+    }
+
+    /** Presses a button that asks for a file, and gives it this one. */
+    private static void choose(final JButton button, final Path file) {
+        final Timer choosing = new Timer(50, event -> {
+            for (final JDialog dialog : dialogs()) {
+                if (dialog.getContentPane().getComponent(0) instanceof JFileChooser chooser) {
+                    chooser.setSelectedFile(file.toFile());
+                    chooser.approveSelection();
+                }
+            }
+        });
+        choosing.start();
+        button.doClick();
+        choosing.stop();
+    }
+
+    private static JDialog awaitDialog(final String title) throws Exception {
+        final long deadline = System.nanoTime() + 20_000_000_000L;
+        while (true) {
+            for (final JDialog dialog : dialogs()) {
+                if (title.equals(dialog.getTitle())) {
+                    return dialog;
+                }
+            }
+            assertTrue(System.nanoTime() < deadline, "no box '" + title + "' within 20 s");
+            Thread.sleep(20);
+        }
+    }
+
+    private static List<JDialog> dialogs() {
+        return Stream.of(Window.getWindows()).filter(Window::isShowing)
+                .filter(JDialog.class::isInstance).map(JDialog.class::cast).toList();
+    }
+
+    private static PlotConfig config(final List<Focus> foci, final Viewport viewport) {
+        final PlotConfig stock = PlotConfig.defaults();
+        return new PlotConfig(stock.curveType(), stock.familyParameter(), foci, stock.distanceMin(),
+                stock.distanceMax(), stock.curveCount(), viewport, stock.showBackground(), stock.showExtrema(),
+                stock.antiAlias(), stock.logSpacing(), stock.showLegend());
     }
 
     private static PlotConfig config(final CurveType type, final double distanceMin,
@@ -711,6 +969,12 @@ class PlotControllerInteractionIT {
             levels[1] = model.getDistanceMax();
         });
         return List.of(levels[0], levels[1]);
+    }
+
+    private static Point pixel(final Focus focus, final PlotModel model, final PlotWindow view) {
+        final Viewport shown = model.getViewport();
+        return new Point((int) Math.round(shown.pixelX(focus.x(), view.canvas.getWidth())),
+                (int) Math.round(shown.pixelY(focus.y(), view.canvas.getHeight())));
     }
 
     private static void mouse(final PlotWindow view, final int id, final int x, final int y) {
