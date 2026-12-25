@@ -63,6 +63,7 @@ jobs:
             -f "$JMH_FORKS" \
             -wi 3 -w 500ms \
             -i 5 -r 750ms \
+            -foe true \
             -rf json -rff benchmark-results.json \
             "$JMH_INCLUDE"
 

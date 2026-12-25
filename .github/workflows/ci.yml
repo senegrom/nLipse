@@ -52,6 +52,9 @@ jobs:
         # sh -n reads only its first file: the others would become $1, $2
         run: for f in scripts/*.sh; do sh -n "$f"; done
 
+      - name: Create AOT cache with shell launcher
+        run: ./scripts/create-aot-cache.sh
+
       - name: Verify PowerShell AOT launcher
         shell: pwsh
         # Started elsewhere and moved into the repository, as an open PowerShell

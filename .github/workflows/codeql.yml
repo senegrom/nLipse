@@ -1,8 +1,7 @@
 name: CodeQL (advanced)
 
-# Migration prerequisite: Settings > Advanced Security > CodeQL analysis >
-# Switch to advanced. Default setup rejects advanced CodeQL uploads.
-# Keep this change unmerged until the setting is switched and scans succeed.
+# Needs the advanced setup in Settings > Advanced Security > CodeQL analysis; the default
+# one rejects these uploads.
 # Do not disable protections, skip Dependabot, or use pull_request_target.
 on:
   push:

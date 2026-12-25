@@ -10,8 +10,10 @@ if ($LASTEXITCODE -ne 0) {
 
 $jar = "target/nlipse.jar"
 $metadata = "target/nlipse.aot.meta"
-if (Test-Path -LiteralPath $metadata) {
-  Remove-Item -LiteralPath $metadata -Force
+foreach ($old in "target/nlipse.aot", $metadata) {
+  if (Test-Path -LiteralPath $old) {
+    Remove-Item -LiteralPath $old -Force
+  }
 }
 $javaArguments = @(
   "-Djava.awt.headless=true",
@@ -23,6 +25,19 @@ $javaArguments = @(
 & java @javaArguments
 if ($LASTEXITCODE -ne 0) {
   throw "AOT training exited with code $LASTEXITCODE"
+}
+# A JVM that cannot write the cache still exits with 0, and may leave a part of one.
+# In this mode it starts only with a cache that it can use.
+$checkArguments = @(
+  "-XX:+UseCompactObjectHeaders",
+  "-XX:AOTMode=on",
+  "-XX:AOTCache=target/nlipse.aot",
+  "-cp", $jar,
+  "--version"
+)
+& java @checkArguments
+if ($LASTEXITCODE -ne 0) {
+  throw "The JVM has made no usable AOT cache"
 }
 Write-AotMetadata -JarPath $jar -MetadataPath $metadata
 
