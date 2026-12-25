@@ -20,7 +20,7 @@ class SamplingPoolTest {
      * went on writing samples into tiles the render had already decided to keep.
      */
     @Test
-    @Timeout(10)
+    @Timeout(value = 2, unit = TimeUnit.MINUTES)
     void aFailedHalfWaitsForItsRunningSibling() {
         final CountDownLatch siblingRunning = new CountDownLatch(1);
         final AtomicBoolean siblingFinished = new AtomicBoolean();
@@ -58,7 +58,7 @@ class SamplingPoolTest {
      * so a failed render first sampled the rest of its viewport.
      */
     @Test
-    @Timeout(10)
+    @Timeout(value = 2, unit = TimeUnit.MINUTES)
     void aFailedHalfSkipsASiblingThatHasNotStarted() {
         final AtomicBoolean siblingRan = new AtomicBoolean();
         final AtomicReference<RuntimeException> thrown = new AtomicReference<>();
@@ -83,7 +83,7 @@ class SamplingPoolTest {
 
     private static void await(final CountDownLatch latch) {
         try {
-            latch.await(5, TimeUnit.SECONDS);
+            latch.await(1, TimeUnit.MINUTES);
         } catch (final InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }

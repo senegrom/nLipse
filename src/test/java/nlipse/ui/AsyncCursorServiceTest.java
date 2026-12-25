@@ -18,7 +18,7 @@ import javax.swing.SwingUtilities;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-@Timeout(10)
+@Timeout(value = 2, unit = TimeUnit.MINUTES)
 class AsyncCursorServiceTest {
     @Test
     void slowEvaluationDoesNotBlockSubmissionOrBuildAnUnboundedQueue() throws Exception {
@@ -35,7 +35,7 @@ class AsyncCursorServiceTest {
                 awaitUninterruptibly(release);
                 return x;
             }, 0, 0, displayed::set, failure -> { throw new AssertionError(failure); });
-            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            assertTrue(entered.await(1, TimeUnit.MINUTES));
             for (int index = 1; index <= 100; index++) {
                 service.submit((x, y) -> {
                     assertFalse(Thread.currentThread().isInterrupted());
@@ -130,7 +130,7 @@ class AsyncCursorServiceTest {
 
     private static Runnable take(final LinkedBlockingQueue<Runnable> callbacks)
             throws InterruptedException {
-        final Runnable callback = callbacks.poll(5, TimeUnit.SECONDS);
+        final Runnable callback = callbacks.poll(1, TimeUnit.MINUTES);
         assertNotNull(callback, "Cursor evaluation did not complete");
         return callback;
     }

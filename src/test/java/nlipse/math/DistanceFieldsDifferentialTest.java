@@ -7,7 +7,6 @@ import java.math.BigDecimal;
 import java.math.MathContext;
 import java.math.RoundingMode;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Random;
@@ -251,7 +250,7 @@ class DistanceFieldsDifferentialTest {
             final double arithmetic = DistanceFields.create(CurveType.POWER_MEAN, foci, 1)
                     .value(x, y);
             final double farthest = DistanceFields.create(CurveType.FARTHEST, foci).value(x, y);
-            final double temperature = positiveFinite(random, -6, 4);
+            final double temperature = positiveFinite(random, -20, 20);
             final double smoothNearest = DistanceFields
                     .create(CurveType.SMOOTH_NEAREST, foci, temperature).value(x, y);
             final double smoothFarthest = DistanceFields

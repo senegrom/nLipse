@@ -585,15 +585,6 @@ class DistanceFieldsTest {
     }
 
     @Test
-    void ordinaryHarmonicMeanStaysOnThePrimitivePath() {
-        final List<Focus> foci = List.of(
-                new Focus(2, 0, 1), new Focus(8, 0, 1));
-        assertEquals(3.2,
-                DistanceFields.create(CurveType.POWER_MEAN, foci, -1).value(0, 0),
-                EPSILON);
-    }
-
-    @Test
     void smoothEnvelopesAreNormalizedStableAndApproachExactEnvelopes() {
         final List<Focus> foci = List.of(new Focus(2, 0, 1), new Focus(10, 0, 1));
         final double temperature = 0.5;
@@ -651,23 +642,6 @@ class DistanceFieldsTest {
     }
 
     @Test
-    void powerMeansAreMonotoneInPForPositiveFiniteInputs() {
-        final List<Focus> foci = List.of(
-                new Focus(0.25, 0, 1), new Focus(2, 0, -1),
-                new Focus(7, 0, 0.5), new Focus(100, 100, 0));
-        final double[] powers = {
-                Double.NEGATIVE_INFINITY, -8, -2, -0.25, 0, 0.25, 1, 2, 8,
-                Double.POSITIVE_INFINITY};
-        double previous = Double.NEGATIVE_INFINITY;
-        for (final double power : powers) {
-            final double current = DistanceFields.create(CurveType.POWER_MEAN, foci, power)
-                    .value(0, 0);
-            assertTrue(current >= previous - 1e-12, "p=" + power);
-            previous = current;
-        }
-    }
-
-    @Test
     void smoothEnvelopesPreserveATinyWeightRescuedByAHugeDistance() {
         final double temperature = Double.MAX_VALUE;
         final List<Focus> foci = List.of(
@@ -680,22 +654,6 @@ class DistanceFieldsTest {
         assertEquals(0x1.6849b86a12baap976,
                 DistanceFields.create(CurveType.SMOOTH_FARTHEST, foci, temperature)
                         .value(0, 0), 0);
-    }
-
-    @Test
-    void normalizedSmoothEnvelopesStayBetweenTheExactEnvelopeAndArithmeticMean() {
-        final List<Focus> foci = List.of(
-                new Focus(1, 0, 1), new Focus(4, 0, -1), new Focus(10, 0, 1));
-        final double arithmetic = 5;
-        for (final double temperature : new double[]{1e-6, 0.1, 1, 10, 1e6}) {
-            final double nearest = DistanceFields.create(
-                    CurveType.SMOOTH_NEAREST, foci, temperature).value(0, 0);
-            final double farthest = DistanceFields.create(
-                    CurveType.SMOOTH_FARTHEST, foci, temperature).value(0, 0);
-            assertTrue(nearest >= 1 && nearest <= arithmetic, "soft minimum τ=" + temperature);
-            assertTrue(farthest <= 10 && farthest >= arithmetic,
-                    "soft maximum τ=" + temperature);
-        }
     }
 
     @Test

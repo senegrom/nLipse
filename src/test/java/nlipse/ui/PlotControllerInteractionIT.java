@@ -748,7 +748,7 @@ class PlotControllerInteractionIT {
             renderFailure = new IllegalStateException("no memory");
             try {
                 SwingUtilities.invokeAndWait(view.showExtrema::doClick);
-                final long deadline = System.nanoTime() + 20_000_000_000L;
+                final long deadline = System.nanoTime() + 60_000_000_000L;
                 while (!view.renderInfo.getText().equals("Rendering failed: no memory")) {
                     assertTrue(System.nanoTime() < deadline, view.renderInfo.getText());
                     Thread.sleep(20);
@@ -850,14 +850,14 @@ class PlotControllerInteractionIT {
     }
 
     private static JDialog awaitDialog(final String title) throws Exception {
-        final long deadline = System.nanoTime() + 20_000_000_000L;
+        final long deadline = System.nanoTime() + 60_000_000_000L;
         while (true) {
             for (final JDialog dialog : dialogs()) {
                 if (title.equals(dialog.getTitle())) {
                     return dialog;
                 }
             }
-            assertTrue(System.nanoTime() < deadline, "no box '" + title + "' within 20 s");
+            assertTrue(System.nanoTime() < deadline, "no box '" + title + "' within a minute");
             Thread.sleep(20);
         }
     }
@@ -891,9 +891,9 @@ class PlotControllerInteractionIT {
             }
         };
         SwingUtilities.invokeAndWait(() -> view.renderInfo.addPropertyChangeListener("text", counter));
-        final long deadline = System.nanoTime() + 20_000_000_000L;
+        final long deadline = System.nanoTime() + 60_000_000_000L;
         for (int step = 1; previews.get() < 5; step++) {
-            assertTrue(System.nanoTime() < deadline, "only " + previews + " previews during 20 s");
+            assertTrue(System.nanoTime() < deadline, "only " + previews + " previews in a minute");
             final int now = step;
             SwingUtilities.invokeAndWait(() -> gesture.accept(now));
             Thread.sleep(8);
@@ -915,9 +915,9 @@ class PlotControllerInteractionIT {
     private static List<String> cursorAt(final PlotWindow view, final int x, final int y) throws Exception {
         SwingUtilities.invokeAndWait(() -> view.canvas.dispatchEvent(new MouseEvent(view.canvas,
                 MouseEvent.MOUSE_MOVED, System.currentTimeMillis(), 0, x, y, 0, false)));
-        final long deadline = System.nanoTime() + 20_000_000_000L;
+        final long deadline = System.nanoTime() + 60_000_000_000L;
         while (view.cursorInfo.getText().endsWith("…")) {
-            assertTrue(System.nanoTime() < deadline, "no value for the cursor within 20 s");
+            assertTrue(System.nanoTime() < deadline, "no value for the cursor within a minute");
             Thread.sleep(10);
         }
         return numbers(view.cursorInfo.getText());

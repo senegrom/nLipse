@@ -38,12 +38,12 @@ class ExactFieldMathCostTest {
     @Test
     void ordinaryEvaluationsStayInteractive() {
         runBatch();
-        final long start = System.nanoTime();
+        final long start = processorTime();
         runBatch();
-        final long elapsed = System.nanoTime() - start;
+        final long elapsed = processorTime() - start;
 
         assertTrue(elapsed < 3_000_000_000L,
-                "ordinary exact evaluations took " + elapsed / 1_000_000 + " ms");
+                "ordinary exact evaluations took " + elapsed / 1_000_000 + " ms of processor time");
     }
 
     /**
@@ -57,12 +57,12 @@ class ExactFieldMathCostTest {
     @Test
     void exactZerosResolveAtTheFirstRung() {
         runZeroBatch();
-        final long start = System.nanoTime();
+        final long start = processorTime();
         runZeroBatch();
-        final long elapsed = System.nanoTime() - start;
+        final long elapsed = processorTime() - start;
 
         assertTrue(elapsed < 1_500_000_000L,
-                "exactly cancelling evaluations took " + elapsed / 1_000_000 + " ms");
+                "exactly cancelling evaluations took " + elapsed / 1_000_000 + " ms of processor time");
     }
 
     /** Pair by pair a value took a quarter of a second, and a frame may ask for 4096 of them. */
@@ -74,11 +74,11 @@ class ExactFieldMathCostTest {
         }
         final FocusSet set = FocusSet.from(foci);
         ExactFieldMath.hyperbola(set, 0.3, 0.4);
-        final long start = ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime();
+        final long start = processorTime();
         for (int repeat = 0; repeat < 20; repeat++) {
             ExactFieldMath.hyperbola(set, 0.3 + repeat * 0.1, 0.4);
         }
-        final long elapsed = ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime() - start;
+        final long elapsed = processorTime() - start;
 
         assertTrue(elapsed < 2_000_000_000L,
                 "20 values took " + elapsed / 1_000_000 + " ms of processor time");
@@ -93,14 +93,19 @@ class ExactFieldMathCostTest {
     void theSignOfAFarGaussianSumNeedsNoLastDigit() {
         final FocusSet set = FocusSet.from(List.of(
                 new Focus(-1, 0, 0.1), new Focus(-1, 0, 0.2), new Focus(1, 0, 1)));
-        final long start = ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime();
+        final long start = processorTime();
         for (int repeat = 0; repeat < 20; repeat++) {
             assertEquals(0.0, ExactFieldMath.gaussian(set, -2.9, 1 + repeat * 0.01, 0.03));
         }
-        final long elapsed = ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime() - start;
+        final long elapsed = processorTime() - start;
 
         assertTrue(elapsed < 1_000_000_000L,
                 "20 values took " + elapsed / 1_000_000 + " ms of processor time");
+    }
+
+    /** Of this thread, in nanoseconds: on a busy PC the clock goes on while a test waits. */
+    static long processorTime() {
+        return ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime();
     }
 
     private static void runZeroBatch() {

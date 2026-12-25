@@ -101,7 +101,7 @@ class ReviewNumericalRegressionTest {
         for (final CurveType type : List.of(CurveType.SMOOTH_NEAREST, CurveType.SMOOTH_FARTHEST)) {
             final ExactBudget budget = ExactBudget.limited(0);
             final DistanceField field = DistanceFields.create(type, foci, 0.5, budget);
-            final long started = System.nanoTime();
+            final long started = ExactFieldMathCostTest.processorTime();
             for (int row = 0; row < 100; row++) {
                 for (int column = 0; column < 100; column++) {
                     final double x = 1e17 + column * 1e3;
@@ -115,7 +115,7 @@ class ReviewNumericalRegressionTest {
                             type + " at (" + x + ", " + y + "): " + value);
                 }
             }
-            final long millis = (System.nanoTime() - started) / 1_000_000;
+            final long millis = (ExactFieldMathCostTest.processorTime() - started) / 1_000_000;
             // About 4 s through the unbudgeted exact route; milliseconds without it.
             org.junit.jupiter.api.Assertions.assertTrue(millis < 1_500, type + " took " + millis + " ms");
             org.junit.jupiter.api.Assertions.assertTrue(budget.exhausted(), type + " should report the collapse");
@@ -213,11 +213,11 @@ class ReviewNumericalRegressionTest {
             final DistanceField field = DistanceFields.create(type, foci, 1e307);
             field.value(0.3, 0.4);
             final double[] values = new double[expected.length];
-            final long started = System.nanoTime();
+            final long started = ExactFieldMathCostTest.processorTime();
             for (int index = 0; index < values.length; index++) {
                 values[index] = field.value(0.3 + index * 1e-3, 0.4);
             }
-            final long millis = (System.nanoTime() - started) / 1_000_000;
+            final long millis = (ExactFieldMathCostTest.processorTime() - started) / 1_000_000;
             for (int index = 0; index < values.length; index++) {
                 assertEquals(expected[index], values[index], 4 * Math.ulp(expected[index]),
                         type + " at point " + index);
