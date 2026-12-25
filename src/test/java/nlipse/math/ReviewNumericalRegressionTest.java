@@ -144,8 +144,9 @@ class ReviewNumericalRegressionTest {
                 new Case(-0.0, 61, 1, new Focus(1, 0, 1), new Focus(1, 0, -1), well),
                 new Case(-0.0, 100, 1, new Focus(0, 1, 1), new Focus(0, -1, 1), new Focus(0.017502, 0, -1)),
                 new Case(-0.0, 1e9, 1, new Focus(0, 1, 1), new Focus(0, -1, 1), new Focus(1.75e-9, 0, -1)),
-                // The nearer kernel is larger by a tenth
-                new Case(-0.0, 1e9, 1, new Focus(0, 0, 1), new Focus(1e-10, 0, -1)))) {
+                // The nearer kernel is larger by a tenth, and by so little that 58 digits do not show it
+                new Case(-0.0, 1e9, 1, new Focus(0, 0, 1), new Focus(1e-10, 0, -1)),
+                new Case(-0.0, 1e9, 1, new Focus(0, 0, 1), new Focus(1e-75, 0, -1)))) {
             final List<Focus> foci = List.of(example.foci());
             final String label = foci + " from " + example.x();
             assertEquals(example.expected(), ExactFieldMath.gaussian(
@@ -155,9 +156,6 @@ class ReviewNumericalRegressionTest {
                         example.sigma(), budget).value(example.x(), 0), label);
             }
         }
-        // Not even the first 58 digits tell these two kernels apart
-        assertEquals(-0.0, DistanceFields.create(CurveType.GAUSSIAN,
-                List.of(new Focus(0, 0, 1), new Focus(1e-75, 0, -1)), 1).value(1e9, 0));
     }
 
     /**

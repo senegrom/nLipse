@@ -380,9 +380,10 @@ final class RadialFields {
          * shows of it far away from every focus is its sign, since contours of level 0 run where
          * that changes; with the exact evaluator those samples would take ten times as long as
          * the rest of a frame. So the terms are added up relative to the kernel of the nearest
-         * focus. A sum too small for a double becomes a zero with its sign. That is lost only right
-         * on the line where the nearest terms cancel exactly, since foci that do so everywhere are
-         * not in the set.
+         * focus. A sum too small for a double becomes a zero with its sign. Foci that cancel
+         * everywhere are not in the set, so that is lost only right on a line where the nearest
+         * terms cancel. With kernels so wide that what they differ by cancels as well, or is too
+         * small for a double, the exact evaluator is asked after all.
          */
         private double relativeSum(final double x, final double y) {
             int nearest = -1;
@@ -393,25 +394,36 @@ final class RadialFields {
                 }
             }
             final FieldMath.CompensatedSum sum = new FieldMath.CompensatedSum();
+            double shortfall = 0;
+            double shortfalls = 0;
             double magnitude = 0;
             for (int index = 0; index < foci.size(); index++) {
                 if (foci.isActive(index)) {
+                    final double weight = foci.weight(index);
+                    final double difference = 0.5
+                            * foci.squaredRatioDifference(nearest, index, x, y, sigma);
                     // In two halves: a large weight can make up for a kernel that underflows
-                    final double half = Math.exp(0.25
-                            * foci.squaredRatioDifference(nearest, index, x, y, sigma));
-                    final double term = foci.weight(index) * half * half;
-                    sum.add(term);
+                    final double half = Math.exp(0.5 * difference);
+                    final double term = weight * half * half;
+                    // Kernels much wider than the view are all nearly 1. Where the weights cancel, what
+                    // the kernels fall short of it is all that is left, and rounding would take it
+                    final boolean nearlyOne = difference > -0.5;
+                    final double lacking = nearlyOne ? weight * Math.expm1(difference) : 0;
+                    sum.add(nearlyOne ? weight : term);
+                    shortfall += lacking;
+                    shortfalls += Math.abs(lacking);
                     magnitude += Math.abs(term);
                 }
             }
-            final double relative = sum.value();
+            final double relative = sum.value() + shortfall;
             final double ratio = foci.distanceRatio(nearest, x, y, sigma);
             final double exponent = -0.5 * ratio * ratio;
-            // Of terms that underflow together no more than the sign can be drawn
+            // Of terms that underflow together no more than the sign can be drawn. That is in doubt
+            // where what the kernels fall short of 1 has nearly cancelled, too
+            final boolean drawn = FieldMath.expFromLog(Math.log(magnitude) + exponent) != 0;
             if (!Double.isFinite(relative)
-                    || FieldMath.cancellationUncertain(relative, magnitude, foci.activeCount())
-                            && FieldMath.expFromLog(Math.log(magnitude) + exponent) != 0
-                            && foci.tryConsumeExact()) {
+                    || FieldMath.cancellationUncertain(relative, drawn ? magnitude : shortfalls,
+                            foci.activeCount()) && foci.tryConsumeExact()) {
                 return ExactFieldMath.gaussian(foci, x, y, sigma);
             }
             return Math.copySign(FieldMath.expFromLog(

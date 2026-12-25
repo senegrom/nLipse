@@ -240,6 +240,65 @@ class ExactFieldMathDifferentialTest {
     }
 
     /**
+     * Kernels much wider than the view are all nearly 1. Where the weights add up to 0, the field is
+     * what they differ by, and in an ordinary sum that is lost: a picture has it to 12 digits. In the
+     * field of a square of peaks and wells that cancels as well, and fewer of them are left.
+     */
+    @Test
+    void whatWideKernelsDifferByIsKeptInAPicture() {
+        final Random random = new Random(0x57494445L);
+        for (int sample = 0; sample < 200; sample++) {
+            final double sigma = positiveFinite(random, 12, new int[]{16, 60, 500}[sample % 3]);
+            final List<Focus> foci = new ArrayList<>();
+            int eighths = 0;
+            for (int index = 0; index < 3; index++) {
+                final int weight = random.nextInt(-8, 9);
+                foci.add(new Focus(4 * random.nextDouble() - 2, 4 * random.nextDouble() - 2, weight / 8.0));
+                eighths += weight;
+            }
+            foci.add(new Focus(4 * random.nextDouble() - 2, 4 * random.nextDouble() - 2, -eighths / 8.0));
+            final double x = 6 * random.nextDouble() - 3;
+            final double y = 6 * random.nextDouble() - 3;
+            for (final List<Focus> example : List.of(foci, square(random))) {
+                assertEquals(ExactFieldMath.gaussian(FocusSet.from(example), x, y, sigma),
+                        rendered(example, sigma).value(x, y), 1e-12 / sigma / sigma,
+                        "sample " + sample + ", " + example);
+            }
+        }
+    }
+
+    /**
+     * With kernels wide enough rounding leaves nothing of the field of such a square but its own
+     * errors. Far out, where a contour of level 0 follows the sign of the zeros, those must not pass
+     * for it: a picture asks for the sign, and is marked if it has nothing left to ask with.
+     */
+    @Test
+    void aPictureAsksForASignThatRoundingHasTaken() {
+        final Random random = new Random(0x53515541L);
+        int marked = 0;
+        for (int sample = 0; sample < 100; sample++) {
+            final List<Focus> foci = square(random);
+            final double sigma = positiveFinite(random, 1, sample % 2 == 0 ? 60 : 1000);
+            final double angle = 2 * Math.PI * random.nextDouble();
+            final double radius = sigma * (40 + 20 * random.nextDouble());
+            final double x = radius * Math.cos(angle);
+            final double y = radius * Math.sin(angle);
+            final double sign = zeroSign(foci, x, y, sigma);
+            final String label = "sample " + sample + " of width " + sigma;
+            assertRoundsTo(0, DistanceFields.create(CurveType.GAUSSIAN, foci, sigma,
+                    ExactBudget.limited(1)).value(x, y), sign, label);
+            final ExactBudget spent = ExactBudget.limited(0);
+            final double drawn = DistanceFields.create(CurveType.GAUSSIAN, foci, sigma, spent).value(x, y);
+            if (spent.exhausted()) {
+                marked++;
+            } else {
+                assertRoundsTo(0, drawn, sign, label + " without an allowance");
+            }
+        }
+        assertTrue(marked > 50 && marked < 90, marked + " of 100 values were marked");
+    }
+
+    /**
      * Where the kernels underflow, a picture adds the terms up relative to the nearest focus,
      * without an exact evaluation. The points lie where some of the values can still be
      * represented, and weights from 1e-60 to 1e60 make up for kernels that cannot.
@@ -387,6 +446,13 @@ class ExactFieldMathDifferentialTest {
         assertBits(0.0, DistanceFields.create(CurveType.GAUSSIAN, pair, 1, unspent).value(0, 100),
                 "far out on the nodal line");
         assertEquals(0, unspent.spent());
+    }
+
+    /** Peaks and wells in turn at the corners of a square around the origin, turned by any angle. */
+    private static List<Focus> square(final Random random) {
+        final double a = 4 * random.nextDouble() - 2;
+        final double b = 4 * random.nextDouble() - 2;
+        return List.of(new Focus(a, b, 1), new Focus(-b, a, -1), new Focus(-a, -b, 1), new Focus(b, -a, -1));
     }
 
     /** The field as a picture samples it, here without any exact evaluation to spend. */

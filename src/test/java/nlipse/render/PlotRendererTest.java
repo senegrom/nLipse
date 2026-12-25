@@ -181,29 +181,46 @@ class PlotRendererTest {
      */
     @Test
     void theNodalLineOfAPeakAndAWellRunsStraightAcrossThePicture() {
+        for (final double reach : new double[]{3, 20, 50, 3000, 1e12}) {
+            assertStraightNodalLine(1, reach);
+        }
+    }
+
+    /**
+     * Beside each other the kernels of a wide Gaussian are nearly 1 all over the view, or the same 1
+     * in double arithmetic. The nodal line ended with the samples within the allowance, and at the
+     * ends of the double range there was none.
+     */
+    @Test
+    void theNodalLineOfKernelsMuchWiderThanTheViewRunsStraightAsWell() {
+        assertStraightNodalLine(1e5, 3);
+        assertStraightNodalLine(1e8, 3);
+        assertStraightNodalLine(1e150, 3);
+        assertStraightNodalLine(1e200, 1.79e308);
+    }
+
+    private static void assertStraightNodalLine(final double sigma, final double reach) {
         final Focus peak = new Focus(-1, -0.3, 1);
         final Focus well = new Focus(1, 0.4, -1);
         final double distance = Math.hypot(2, 0.7);
-        for (final double reach : new double[]{3, 20, 50, 3000, 1e12}) {
-            for (final RenderQuality quality : RenderQuality.values()) {
-                final String label = quality + " of a view of +-" + reach;
-                final RenderPackage completed = new PlotRenderer().render(new RenderRequest(
-                        gaussian(List.of(peak, well), -0.5, 0.5, reach), 301, 301, quality),
-                        CancellationToken.NONE).renderPackage().orElseThrow();
-                assertEquals(0, completed.level(5));
-                assertEquals(1, completed.contours().polylines(5).size(), label);
-                final ContourGeometry.Polyline line = completed.contours().polylines(5).getFirst();
-                final double pixel = 2 * reach / 300;
-                // Seen from still further away, two or three samples lie where the foci are
-                final double tolerance = reach > 50 ? quality.sampleStep()
-                        : quality == RenderQuality.FULL ? 0.02 : 0.5;
-                for (int point = 0; point < line.pointCount(); point++) {
-                    final double away = (2 * line.x(point) + 0.7 * (line.y(point) - 0.05)) / distance;
-                    assertEquals(0, away / pixel, tolerance, label);
-                }
-                assertEquals(reach, Math.abs(line.y(0)), 1e-9 * reach, label);
-                assertEquals(0, line.y(0) + line.y(line.pointCount() - 1), 1e-9 * reach, label);
+        for (final RenderQuality quality : RenderQuality.values()) {
+            final String label = quality + " of a view of +-" + reach + ", sigma " + sigma;
+            final RenderPackage completed = new PlotRenderer().render(new RenderRequest(
+                    gaussian(List.of(peak, well), sigma, -0.5, 0.5, reach), 301, 301, quality),
+                    CancellationToken.NONE).renderPackage().orElseThrow();
+            assertEquals(0, completed.level(5));
+            assertEquals(1, completed.contours().polylines(5).size(), label);
+            final ContourGeometry.Polyline line = completed.contours().polylines(5).getFirst();
+            final double pixel = reach / 150;
+            // Seen from still further away, two or three samples lie where the foci are
+            final double tolerance = reach > 50 ? quality.sampleStep()
+                    : quality == RenderQuality.FULL ? 0.02 : 0.5;
+            for (int point = 0; point < line.pointCount(); point++) {
+                final double away = 2 * (line.x(point) / pixel) + 0.7 * ((line.y(point) - 0.05) / pixel);
+                assertEquals(0, away / distance, tolerance, label);
             }
+            assertEquals(reach, Math.abs(line.y(0)), 1e-9 * reach, label);
+            assertEquals(0, line.y(0) + line.y(line.pointCount() - 1), 1e-9 * reach, label);
         }
     }
 
@@ -244,7 +261,7 @@ class PlotRendererTest {
                 List.of(new Focus(20, 0.4, 1), new Focus(-20, -0.3, -1), new Focus(20, 0.4, -1)))) {
             for (final RenderQuality quality : RenderQuality.values()) {
                 final RenderPackage completed = new PlotRenderer().render(new RenderRequest(
-                        gaussian(foci, -1, 0, 50), 301, 301, quality),
+                        gaussian(foci, 1, -1, 0, 50), 301, 301, quality),
                         CancellationToken.NONE).renderPackage().orElseThrow();
                 assertEquals(0, completed.level(10));
                 assertTrue(completed.contours().polylines(10).isEmpty(), quality + " of " + foci);
@@ -696,9 +713,9 @@ class PlotRendererTest {
         return new double[]{x / weight, y / weight};
     }
 
-    private static PlotSnapshot gaussian(final List<Focus> foci, final double minimum,
-            final double maximum, final double reach) {
-        return new PlotSnapshot(CurveType.GAUSSIAN, 1, foci, minimum, maximum, 11,
+    private static PlotSnapshot gaussian(final List<Focus> foci, final double sigma,
+            final double minimum, final double maximum, final double reach) {
+        return new PlotSnapshot(CurveType.GAUSSIAN, sigma, foci, minimum, maximum, 11,
                 new Viewport(-reach, reach, -reach, reach), true, true, true, false, true, -1);
     }
 
