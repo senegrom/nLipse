@@ -18,19 +18,23 @@ import java.util.Map;
  * intermediate has to be estimated up front. The digit reservations that
  * remain (extra working digits ahead of a large weight or a tiny power) only
  * shorten the precision ladder; they never decide correctness.
+ *
+ * <p>The fields know the answer without an active focus, for the hyperbola of a
+ * single one, and for a potential or a Cassini product at the place of a focus.
+ * They do not ask for that here.
  */
 final class ExactFieldMath {
     private static final double LN_TEN = Math.log(10);
     /** Cap on the digits reserved ahead of time; the adaptive loop supplies the rest. */
     private static final int RESERVED_DIGITS_CAP = 400;
     private static final BigDecimal TWO = BigDecimal.valueOf(2);
+    /** Turns any sum of weights into a value that rounds to 0. */
+    private static final BigDecimal FAR_BELOW_DOUBLES = BigDecimal.ONE.scaleByPowerOfTen(-1000);
     /** Largest ratio z/τ at which the smooth envelope is taken from its mean and variance. */
     private static final BigDecimal TINY_ENVELOPE_RATIO = new BigDecimal(0x1p-60);
     private static final BigDecimal THREE_HALVES = new BigDecimal("1.5");
     /** An upper bound of a ratio, to six digits. */
     private static final MathContext RATIO_BOUND = new MathContext(6, RoundingMode.UP);
-    private static final int POSITIVE_AT_POINT = 1;
-    private static final int NEGATIVE_AT_POINT = 2;
 
     private ExactFieldMath() {
     }
@@ -55,9 +59,6 @@ final class ExactFieldMath {
 
     static double arithmeticMagnitudeMean(final FocusSet foci,
             final double x, final double y) {
-        if (foci.activeCount() == 0) {
-            return 0;
-        }
         return AdaptiveDecimal.toDouble(context -> {
             final DecimalPoint point = point(x, y);
             final ExactFocusData exact = foci.exactData();
@@ -75,9 +76,6 @@ final class ExactFieldMath {
     /** √(Σ(|w|d)² / divisor): the quadratic norm for 1, the root mean square for the focus count. */
     static double quadraticMagnitudeRoot(final FocusSet foci, final double x, final double y,
             final int divisor) {
-        if (foci.activeCount() == 0) {
-            return 0;
-        }
         return AdaptiveDecimal.toDouble(context -> {
             final MathContext work = AdaptiveDecimal.guard(context);
             final Ball squares = sumOfSquares(foci, point(x, y), work);
@@ -100,9 +98,6 @@ final class ExactFieldMath {
 
     static double hyperbola(final FocusSet foci, final double x, final double y) {
         final int size = foci.size();
-        if (size < 2) {
-            return 0;
-        }
         // Foci with exactly equal weighted distances w·d add exactly nothing to one
         // another, so each group of equal values enters once, weighted by how many
         // pairs it stands for, and all-equal values are an exact zero at once.
@@ -165,22 +160,15 @@ final class ExactFieldMath {
 
     static double envelope(final FocusSet foci, final double x, final double y,
             final boolean nearest) {
-        final int count = foci.activeCount();
-        if (count == 0) {
-            return 0;
-        }
         return AdaptiveDecimal.toDouble(context -> {
             final MathContext work = AdaptiveDecimal.guard(context);
             final Ball[] values = magnitudeDistances(foci, foci.exactData(), point(x, y), work);
-            return Ball.orderStatistic(values, nearest ? 0 : count - 1);
+            return Ball.orderStatistic(values, nearest ? 0 : values.length - 1);
         });
     }
 
     static double median(final FocusSet foci, final double x, final double y) {
         final int count = foci.activeCount();
-        if (count == 0) {
-            return 0;
-        }
         return AdaptiveDecimal.toDouble(context -> {
             final MathContext work = AdaptiveDecimal.guard(context);
             final Ball[] values = magnitudeDistances(foci, foci.exactData(), point(x, y), work);
@@ -194,11 +182,6 @@ final class ExactFieldMath {
     }
 
     static double potential(final FocusSet foci, final double x, final double y) {
-        final int onFocus = weightSignsAt(foci, x, y);
-        if (onFocus != 0) {
-            return onFocus == POSITIVE_AT_POINT ? Double.POSITIVE_INFINITY
-                    : onFocus == NEGATIVE_AT_POINT ? Double.NEGATIVE_INFINITY : Double.NaN;
-        }
         final List<DistanceGroup> groups = distanceGroups(foci, point(x, y));
         return AdaptiveDecimal.toSignedDouble(context -> {
             final MathContext work = AdaptiveDecimal.guard(context);
@@ -211,17 +194,11 @@ final class ExactFieldMath {
     }
 
     static double cassini(final FocusSet foci, final double x, final double y) {
-        // A focus at the point is a zero factor for a positive weight, an infinite one for a negative
-        final int onFocus = weightSignsAt(foci, x, y);
-        if (onFocus != 0) {
-            return onFocus == POSITIVE_AT_POINT ? 0
-                    : onFocus == NEGATIVE_AT_POINT ? Double.POSITIVE_INFINITY : Double.NaN;
-        }
         // A large weight multiplies the logarithm's absolute error into the
         // exponent, where exp amplifies it. Reserving the corresponding digits
         // for the logarithms lets the first round resolve such sums; the
         // enclosure would otherwise reach the same precision by escalation.
-        final int count = Math.max(1, foci.activeCount());
+        final int count = foci.activeCount();
         double largestTermLn = Double.NEGATIVE_INFINITY;
         for (int index = 0; index < foci.size(); index++) {
             if (foci.isActive(index)) {
@@ -248,21 +225,6 @@ final class ExactFieldMath {
         });
     }
 
-    /**
-     * The weight signs of the active foci exactly at the point: {@link #POSITIVE_AT_POINT},
-     * {@link #NEGATIVE_AT_POINT}, both or neither (0). The fields answer such
-     * points themselves; this keeps direct callers exact as well.
-     */
-    private static int weightSignsAt(final FocusSet foci, final double x, final double y) {
-        int signs = 0;
-        for (int index = 0; index < foci.size(); index++) {
-            if (foci.isActive(index) && x == foci.x(index) && y == foci.y(index)) {
-                signs |= foci.weight(index) > 0 ? POSITIVE_AT_POINT : NEGATIVE_AT_POINT;
-            }
-        }
-        return signs;
-    }
-
     /** Digits to reserve ahead of an intermediate of the given ln-magnitude, capped. */
     private static int reservedDigits(final double largestLnMagnitude) {
         if (!(largestLnMagnitude > 0)) {
@@ -287,21 +249,11 @@ final class ExactFieldMath {
      */
     static double powerMean(final FocusSet foci, final double x, final double y,
             final double power) {
-        if (foci.activeCount() == 0) {
-            return 0;
-        }
-        if (!Double.isFinite(power)) {
-            throw new IllegalArgumentException("The exact power mean needs a finite power");
-        }
         return AdaptiveDecimal.toDouble(context -> powerMeanEnclosure(foci, x, y, power, context));
     }
 
     static double smoothEnvelope(final FocusSet foci, final double x, final double y,
             final double temperature, final boolean nearest) {
-        final int count = foci.activeCount();
-        if (count == 0) {
-            return 0;
-        }
         return AdaptiveDecimal.toDouble(context -> {
             final DecimalPoint point = point(x, y);
             final ExactFocusData exact = foci.exactData();
@@ -384,94 +336,36 @@ final class ExactFieldMath {
 
     static double gaussian(final FocusSet foci, final double x, final double y,
             final double sigma) {
-        if (foci.activeCount() == 0) {
-            return 0;
-        }
         final List<DistanceGroup> groups = distanceGroups(foci, point(x, y));
-        final double value = AdaptiveDecimal.toDouble(context -> {
-            final MathContext work = AdaptiveDecimal.guard(context);
-            final Ball sigmaDecimal = Ball.exact(sigma);
-            final Ball denominator = sigmaDecimal.multiply(sigmaDecimal, work).multiply(TWO, work);
-            Ball sum = Ball.ZERO;
-            for (final DistanceGroup group : groups) {
-                final Ball exponent = Ball.exact(group.squaredDistance())
-                        .divide(denominator, work).negate();
-                sum = sum.add(exponent.exp(work).multiply(group.weight(), work), work);
-            }
-            return sum;
-        });
-        // Exponentials truncated to decimal zero cannot carry a sign, so a
-        // wholly underflowed sum arrives as +0.0 whatever its true sign. When
-        // one sign's largest term provably dominates the other sign's total,
-        // the correctly rounded zero is that sign's. The merged groups prove
-        // what a cancelled pair would hide; the single foci what merging
-        // same-sign terms would hide. Both bounds are sound.
-        if (value == 0) {
-            int sign = underflowedGaussianSign(groups, sigma);
-            if (sign == 0) {
-                sign = underflowedGaussianSign(focusTerms(foci, point(x, y)), sigma);
-            }
-            if (sign != 0) {
-                return sign > 0 ? 0.0 : -0.0;
-            }
+        final double value = AdaptiveDecimal.toDouble(
+                context -> kernelSum(groups, sigma, BigDecimal.ZERO, context));
+        if (value != 0 || groups.isEmpty()) {
+            return value;
         }
-        return value;
+        // The sum is too small for a double, and if all kernels were cut off to 0 its sign is lost.
+        // Contours of level 0 follow that sign, and where the weights come close to the largest
+        // double a picture has to ask here. Relative to the kernel of the nearest focus the sum
+        // keeps it. Scaled down to a zero, it is resolved to its sign and no further: the last
+        // digit of 0.1 + 0.2, half-way between two doubles, can hang on a kernel of 1e-4000.
+        final BigDecimal nearest = groups.stream().map(DistanceGroup::squaredDistance)
+                .min(Comparator.naturalOrder()).orElseThrow();
+        return AdaptiveDecimal.toSignedDouble(context -> kernelSum(groups, sigma, nearest, context)
+                .multiply(FAR_BELOW_DOUBLES, context));
     }
 
-    /**
-     * The sign of a Gaussian sum too small to represent: +1 or -1 when only one
-     * sign occurs, or when one sign's largest term exceeds the other sign's
-     * total, which is at most its term count m times its largest term
-     * ({@code ln m + 1} ln-units of margin); 0 when neither is provable. With
-     * {@code t = ln|w| - d²/(2σ²)} per term it compares {@code 2σ²·t =
-     * 2σ²·ln|w| - d²} in exact decimal arithmetic: the primitive
-     * {@code -½(d/σ)²} errs by about {@code (d/σ)²·2^-52}, which beyond
-     * d/σ ≈ 1e8 exceeds the margin itself, and overflows past d/σ ≈ 1.9e154.
-     */
-    private static int underflowedGaussianSign(final List<DistanceGroup> terms,
-            final double sigma) {
-        final BigDecimal twoSigmaSquared = AdaptiveDecimal.exact(sigma).pow(2).multiply(TWO);
-        BigDecimal positive = null;
-        BigDecimal negative = null;
-        int positives = 0;
-        int negatives = 0;
-        for (final DistanceGroup term : terms) {
-            final BigDecimal key = twoSigmaSquared
-                    .multiply(AdaptiveDecimal.exact(logMagnitude(term.weight())))
-                    .subtract(term.squaredDistance());
-            if (term.weight().signum() > 0) {
-                positive = positive == null ? key : positive.max(key);
-                positives++;
-            } else {
-                negative = negative == null ? key : negative.max(key);
-                negatives++;
-            }
+    /** Σ w·exp((o - d²) / (2σ²)) for an origin o: 0, or the smallest d² for a sum relative to its kernel. */
+    private static Ball kernelSum(final List<DistanceGroup> groups, final double sigma,
+            final BigDecimal origin, final MathContext context) {
+        final MathContext work = AdaptiveDecimal.guard(context);
+        final Ball sigmaDecimal = Ball.exact(sigma);
+        final Ball denominator = sigmaDecimal.multiply(sigmaDecimal, work).multiply(TWO, work);
+        Ball sum = Ball.ZERO;
+        for (final DistanceGroup group : groups) {
+            final Ball exponent = Ball.exact(origin.subtract(group.squaredDistance()))
+                    .divide(denominator, work);
+            sum = sum.add(exponent.exp(work).multiply(group.weight(), work), work);
         }
-        if (positive == null || negative == null) {
-            return positive != null ? 1 : negative != null ? -1 : 0;
-        }
-        final BigDecimal difference = positive.subtract(negative);
-        if (difference.compareTo(dominanceMargin(twoSigmaSquared, negatives)) > 0) {
-            return 1;
-        }
-        return difference.negate().compareTo(dominanceMargin(twoSigmaSquared, positives)) > 0 ? -1 : 0;
-    }
-
-    /** 2σ²·(ln m + 1): ln|w| is a rounded double (within 2e-13 for any finite weight), hence the slack. */
-    private static BigDecimal dominanceMargin(final BigDecimal twoSigmaSquared, final int otherTerms) {
-        return twoSigmaSquared.multiply(AdaptiveDecimal.exact(Math.log(otherTerms) + 1 + 1e-12));
-    }
-
-    /** Each active focus as a term of its own, unmerged. */
-    private static List<DistanceGroup> focusTerms(final FocusSet foci, final DecimalPoint point) {
-        final ExactFocusData exact = foci.exactData();
-        final List<DistanceGroup> terms = new ArrayList<>(foci.activeCount());
-        for (int index = 0; index < foci.size(); index++) {
-            if (foci.isActive(index)) {
-                terms.add(new DistanceGroup(squaredDistance(exact, index, point), exact.weight(index)));
-            }
-        }
-        return terms;
+        return sum;
     }
 
     private static Ball powerMeanEnclosure(final FocusSet foci, final double x,
@@ -620,20 +514,6 @@ final class ExactFieldMath {
             }
         }
         return true;
-    }
-
-    /**
-     * ln|w| of a nonzero exact weight as a double, within about 2e-13 even when a
-     * merged weight lies beyond the double range. A weight that is one double
-     * gets exactly {@code Math.log(Math.abs(w))}.
-     */
-    private static double logMagnitude(final BigDecimal weight) {
-        final double magnitude = Math.abs(weight.doubleValue());
-        if (Double.isFinite(magnitude)) {
-            return Math.log(magnitude);
-        }
-        final int exponent = weight.precision() - weight.scale() - 1;
-        return Math.log(weight.abs().movePointLeft(exponent).doubleValue()) + exponent * LN_TEN;
     }
 
     private record DecimalPoint(BigDecimal x, BigDecimal y) {

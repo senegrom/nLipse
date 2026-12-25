@@ -345,8 +345,10 @@ final class RadialFields {
                 if (Double.isNaN(ratio)) {
                     return Double.NaN;
                 }
-                if (finitePoint && FieldMath.distanceNeedsExact(distance)
-                        && Double.isFinite(foci.logDistance(index, x, y))) {
+                // The ratio is good even where the distance is too large for a double. A picture goes on
+                // with it: a zero that had its sign from elsewhere could get a contour beside the others
+                if (finitePoint && (FieldMath.isSubnormalDistance(distance)
+                        || distance == Double.POSITIVE_INFINITY && !foci.isRendered())) {
                     return ExactFieldMath.gaussian(foci, x, y, sigma);
                 }
                 final double term = foci.weight(index) * Math.exp(-0.5 * ratio * ratio);

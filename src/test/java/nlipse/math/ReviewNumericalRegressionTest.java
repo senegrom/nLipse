@@ -123,49 +123,41 @@ class ReviewNumericalRegressionTest {
     }
 
     /**
-     * Past d/σ ≈ 1.9e154 the square in the Gaussian exponent overflows. Such a
-     * term still has a sign: an all-negative sum rounds to -0.0, not +0.0, just
-     * below that point (1e154) as well as past it.
+     * A Gaussian sum too small for a double is a zero with the sign of the sum. That is easily lost
+     * where the square in an exponent overflows, where the exponents are rounded by more than what
+     * makes one term the larger, where foci on one point cancel or two at one distance add up, and
+     * where neither side outweighs the other by much.
      */
     @Test
-    void gaussianZeroKeepsItsSignWhenTheExponentOverflows() {
-        final DistanceField unit = DistanceFields.create(CurveType.GAUSSIAN, List.of(new Focus(0, 0, -1)), 1);
-        assertEquals(-0.0, unit.value(1e154, 0));
-        assertEquals(-0.0, unit.value(2e154, 0));
-        final DistanceField narrow = DistanceFields.create(CurveType.GAUSSIAN,
-                List.of(new Focus(0, 0, -1)), 1e-160);
-        assertEquals(-0.0, narrow.value(1, 0));
-        final FocusSet set = FocusSet.from(List.of(new Focus(0, 0, -1)));
-        assertEquals(-0.0, ExactFieldMath.gaussian(set, 2e154, 0, 1));
-    }
-
-    /**
-     * The zero's sign follows the dominant term, which the primitive exponent
-     * -½(d/σ)² misjudges once its rounding error (about (d/σ)²·2^-52) exceeds
-     * the one-unit margin: here the exact ln(positive/negative) is +7.44, while
-     * the primitive exponents made the negative term look dominant.
-     */
-    @Test
-    void gaussianZeroSignFollowsTheExactDominantTerm() {
-        final List<Focus> foci = List.of(new Focus(2.9206e-8, 0, 1),
-                new Focus(-2.9206e-8, 0, -Math.exp(20)));
-        assertEquals(0.0, DistanceFields.create(CurveType.GAUSSIAN, foci, 1).value(4.69762048e8, 0));
-        assertEquals(0.0, ExactFieldMath.gaussian(FocusSet.from(foci), 4.69762048e8, 0, 1));
-    }
-
-    /**
-     * Coincident opposite foci cancel exactly. Out here (e^-1800) even the exact
-     * evaluator's exponentials truncate to zero, so only the dominance rule can
-     * sign the result; weighed one by one, the pair's equal and opposite terms
-     * tied for dominance and left the zero unsigned (+0.0), though the only
-     * term that remains is negative.
-     */
-    @Test
-    void gaussianZeroSignIgnoresACancelledPair() {
-        final List<Focus> foci = List.of(new Focus(1, 0, 1), new Focus(1, 0, -1),
-                new Focus(0, 0, -1));
-        assertEquals(-0.0, DistanceFields.create(CurveType.GAUSSIAN, foci, 1).value(61, 0));
-        assertEquals(-0.0, ExactFieldMath.gaussian(FocusSet.from(foci), 61, 0, 1));
+    void aGaussianThatRoundsToZeroKeepsItsSign() {
+        record Case(double expected, double x, double sigma, Focus... foci) {
+        }
+        final Focus well = new Focus(0, 0, -1);
+        for (final Case example : List.of(
+                new Case(-0.0, 1e154, 1, well),
+                new Case(-0.0, 2e154, 1, well),
+                new Case(-0.0, 1, 1e-160, well),
+                // Only one of the two exponents overflows
+                new Case(-0.0, 0, 0x1.c48c6001f0acp-511, new Focus(5, 0, 1), new Focus(3, 4, -2)),
+                // The first term is e^7.44 times the second one, which has the larger weight
+                new Case(0.0, 4.69762048e8, 1, new Focus(2.9206e-8, 0, 1), new Focus(-2.9206e-8, 0, -Math.exp(20))),
+                new Case(-0.0, 61, 1, new Focus(1, 0, 1), new Focus(1, 0, -1), well),
+                new Case(-0.0, 100, 1, new Focus(0, 1, 1), new Focus(0, -1, 1), new Focus(0.017502, 0, -1)),
+                new Case(-0.0, 1e9, 1, new Focus(0, 1, 1), new Focus(0, -1, 1), new Focus(1.75e-9, 0, -1)),
+                // The nearer kernel is larger by a tenth
+                new Case(-0.0, 1e9, 1, new Focus(0, 0, 1), new Focus(1e-10, 0, -1)))) {
+            final List<Focus> foci = List.of(example.foci());
+            final String label = foci + " from " + example.x();
+            assertEquals(example.expected(), ExactFieldMath.gaussian(
+                    FocusSet.from(foci), example.x(), 0, example.sigma()), label);
+            for (final ExactBudget budget : List.of(ExactBudget.unlimited(), ExactBudget.limited(0))) {
+                assertEquals(example.expected(), DistanceFields.create(CurveType.GAUSSIAN, foci,
+                        example.sigma(), budget).value(example.x(), 0), label);
+            }
+        }
+        // Not even the first 58 digits tell these two kernels apart
+        assertEquals(-0.0, DistanceFields.create(CurveType.GAUSSIAN,
+                List.of(new Focus(0, 0, 1), new Focus(1e-75, 0, -1)), 1).value(1e9, 0));
     }
 
     /**
@@ -271,19 +263,6 @@ class ReviewNumericalRegressionTest {
     }
 
     /**
-     * Two positive foci at one distance merge into one term, and the merged
-     * term's larger key cleared the dominance margin less easily than the
-     * single foci did: a zero that 0.12.15 signed came back +0.0.
-     */
-    @Test
-    void gaussianZeroSignSurvivesMergingSameSignFoci() {
-        final List<Focus> near = List.of(new Focus(0, 1, 1), new Focus(0, -1, 1), new Focus(0.017502, 0, -1));
-        assertEquals(-0.0, ExactFieldMath.gaussian(FocusSet.from(near), 100, 0, 1));
-        final List<Focus> far = List.of(new Focus(0, 1, 1), new Focus(0, -1, 1), new Focus(1.75e-9, 0, -1));
-        assertEquals(-0.0, DistanceFields.create(CurveType.GAUSSIAN, far, 1).value(1e9, 0));
-    }
-
-    /**
      * exp(ln MAX) is about 100 ulps below MAX, and the primitive only clamped a
      * logarithm above ln MAX: a product at the top of the range came back short,
      * or finite where it overflows. Weights at or above 1022, the earlier
@@ -304,22 +283,6 @@ class ReviewNumericalRegressionTest {
                 assertCassiniPower(Math.exp((-1075 * Math.log(2) + step * 0x1.0p-45) / weight), weight);
             }
         }
-    }
-
-    /**
-     * Both foci lie exactly 5 away, so the sum is -1·kernel and rounds to -0.0.
-     * The two ratios fall either side of the square's overflow near 1.9e154,
-     * and the overflowed term, recorded without a logarithm, let the other
-     * term look dominant: +0.0, whatever the allowance.
-     */
-    @Test
-    void gaussianZeroSignWhenOnlyOneExponentOverflows() {
-        final List<Focus> foci = List.of(new Focus(5, 0, 1), new Focus(3, 4, -2));
-        final double sigma = 0x1.c48c6001f0acp-511;
-        assertEquals(-0.0, DistanceFields.create(CurveType.GAUSSIAN, foci, sigma).value(0, 0));
-        assertEquals(-0.0, DistanceFields.create(CurveType.GAUSSIAN, foci, sigma,
-                ExactBudget.limited(0)).value(0, 0));
-        assertEquals(-0.0, ExactFieldMath.gaussian(FocusSet.from(foci), 0, 0, sigma));
     }
 
     /**

@@ -7,10 +7,10 @@ import java.math.BigDecimal;
 import java.math.MathContext;
 import java.math.RoundingMode;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.TreeMap;
 import nlipse.model.CurveType;
 import nlipse.model.Focus;
 import org.junit.jupiter.api.Test;
@@ -156,11 +156,11 @@ class ExactFieldMathDifferentialTest {
 
     /**
      * Radii from 1e2 to 1e200: past about 1e8 the primitive -½(d/σ)² errs by
-     * more than the dominance margin, and past 1.9e154 its square overflows.
-     * Every sum here underflows, so only the zero's sign is at stake.
+     * more than 1, and past 1.9e154 its square overflows. Every sum here
+     * underflows, so only the zero's sign is at stake.
      */
     @Test
-    void extremeFarFieldGaussianZeroFollowsTheExactDominance() {
+    void extremeFarFieldGaussianZeroHasTheSignOfTheSum() {
         final Random random = new Random(0x455854524546L);
         for (int sample = 0; sample < 60; sample++) {
             final List<Focus> foci = new ArrayList<>();
@@ -181,6 +181,61 @@ class ExactFieldMathDifferentialTest {
             assertRoundsTo(0, DistanceFields.create(CurveType.GAUSSIAN, foci, 1).value(x, y),
                     sign, label + " field");
             assertRoundsTo(0, rendered(foci, 1).value(x, y), sign, label + " in a picture");
+        }
+    }
+
+    /**
+     * Contours of level 0 follow the sign of zeros. Where a sum of weights is too large for a double,
+     * a picture has it from the exact evaluator. Where a distance is, the terms are added up as they
+     * are anywhere else.
+     */
+    @Test
+    void aZeroInAPictureHasItsSignUpToTheEndsOfTheDoubleRange() {
+        final Random random = new Random(0x454e4453L);
+        for (int sample = 0; sample < 100; sample++) {
+            final boolean heavy = sample % 2 == 0;
+            final List<Focus> foci = new ArrayList<>();
+            final int count = 1 + random.nextInt(4);
+            for (int index = 0; index < count; index++) {
+                foci.add(new Focus(-2 + 4 * random.nextDouble(), -2 + 4 * random.nextDouble(),
+                        randomFinite(random, heavy ? 1023 : -20, heavy ? 1023 : 20)));
+            }
+            final double reach = heavy ? 60 : 1.5e308;
+            final double x = Math.copySign(reach * (0.9 + 0.1 * random.nextDouble()), random.nextInt());
+            final double y = Math.copySign(reach * (0.9 + 0.1 * random.nextDouble()), random.nextInt());
+            assertRoundsTo(0, rendered(foci, 1).value(x, y), zeroSign(foci, x, y, 1),
+                    "sample " + sample + " in a picture");
+        }
+    }
+
+    /**
+     * Where a distance is too large for a double, a sample has to get its sign in the same way as
+     * those beside it, or a contour of level 0 follows that border. Kernels as wide as these are the
+     * same 1 beside each other in double arithmetic, and there two ways easily disagree.
+     */
+    @Test
+    void aPictureHasNoContourWhereDistancesGetTooLarge() {
+        final List<Focus> foci = List.of(new Focus(1, 0, 1), new Focus(-1, 0.5, -1));
+        for (final double sigma : new double[]{1, 1e155, 1e200, 1e305}) {
+            final DistanceField field = rendered(foci, sigma);
+            assertBits(field.value(-1.2e308, 1.2e308), field.value(-1.3e308, 1.3e308), "sigma " + sigma);
+        }
+    }
+
+    /** A peak and a well can be further apart than the largest double, and the line between them is straight. */
+    @Test
+    void theNodalLineOfFociAtTheEndsOfTheDoubleRangeIsStraight() {
+        for (final boolean flat : new boolean[]{false, true}) {
+            final double far = flat ? 1.2e308 : 5e307;
+            final double high = flat ? 5e307 : 1.2e308;
+            final DistanceField field = rendered(List.of(new Focus(far, high, 1), new Focus(-far, -high, -1)), 1);
+            for (int column = -7; column <= 7; column++) {
+                for (int row = -7; row <= 7; row++) {
+                    final int side = flat ? 12 * column + 5 * row : 5 * column + 12 * row;
+                    assertBits(Math.copySign(0.0, side), field.value(column * 0x1p1021, row * 0x1p1021),
+                            "column " + column + " row " + row + (flat ? " flat" : " steep"));
+                }
+            }
         }
     }
 
@@ -340,63 +395,33 @@ class ExactFieldMathDifferentialTest {
     }
 
     /**
-     * The sign a wholly underflowed Gaussian sum's zero must carry: that of
-     * the sign whose largest term provably dominates the other sign's total,
-     * or 0 when neither does and the contract promises only the value. This
-     * cannot come from the reference, whose own exponentials truncate to an
-     * unsigned decimal zero far below the binary64 range. It is decided in
-     * exact decimal arithmetic on {@code 2σ²·t = 2σ²·ln|w| - d²} (dominance by
-     * more than {@code ln n + 1}), so the rounding of a primitive
-     * {@code -½(d/σ)²} cannot hide in the reference as well. Terms at one exact
-     * squared distance share their kernel, so their weights are added first: a
-     * pair that cancels exactly leaves no term that could sign the zero.
+     * The sign of a Gaussian sum, which the zero must carry that it rounds to: that of the sum
+     * relative to the kernel of the nearest point, for far out the reference's own exponentials
+     * truncate to an unsigned decimal zero. Terms at one exact squared distance share their kernel,
+     * so their weights are added first: a pair that cancels exactly leaves nothing to sign the zero.
      */
     private static double zeroSign(final List<Focus> foci, final double x, final double y,
             final double sigma) {
-        final BigDecimal twoSigmaSquared = decimal(sigma).pow(2).multiply(BigDecimal.valueOf(2));
-        final Map<BigDecimal, BigDecimal> weights = new LinkedHashMap<>();
+        final TreeMap<BigDecimal, BigDecimal> weights = new TreeMap<>();
         for (final Focus focus : foci) {
             final BigDecimal dx = decimal(x).subtract(decimal(focus.x()));
             final BigDecimal dy = decimal(y).subtract(decimal(focus.y()));
-            weights.merge(dx.multiply(dx).add(dy.multiply(dy)).stripTrailingZeros(),
-                    decimal(focus.weight()), BigDecimal::add);
+            weights.merge(dx.multiply(dx).add(dy.multiply(dy)), decimal(focus.weight()), BigDecimal::add);
         }
-        BigDecimal positive = null;
-        BigDecimal negative = null;
+        weights.values().removeIf(weight -> weight.signum() == 0);
+        final BigDecimal twoSigmaSquared = decimal(sigma).pow(2).multiply(BigDecimal.TWO);
+        BigDecimal sum = BigDecimal.ZERO;
         for (final Map.Entry<BigDecimal, BigDecimal> term : weights.entrySet()) {
-            final BigDecimal weight = term.getValue();
-            if (weight.signum() == 0) {
-                continue;
-            }
-            final BigDecimal key = twoSigmaSquared
-                    .multiply(decimal(Math.log(Math.abs(weight.doubleValue()))))
-                    .subtract(term.getKey());
-            if (weight.signum() > 0) {
-                positive = positive == null ? key : positive.max(key);
-            } else {
-                negative = negative == null ? key : negative.max(key);
-            }
+            final BigDecimal exponent = weights.firstKey().subtract(term.getKey())
+                    .divide(twoSigmaSquared, REFERENCE);
+            sum = sum.add(term.getValue().multiply(DecimalMath.exp(exponent, REFERENCE)), REFERENCE);
         }
-        if (positive == null || negative == null) {
-            return positive != null ? 1 : negative != null ? -1 : 0;
-        }
-        final BigDecimal margin = twoSigmaSquared.multiply(decimal(Math.log(foci.size()) + 1 + 1e-12));
-        final BigDecimal difference = positive.subtract(negative);
-        if (difference.abs().compareTo(margin) <= 0) {
-            return 0;
-        }
-        return difference.signum();
+        return sum.signum();
     }
 
     private static void assertRoundsTo(final double expected, final double actual,
             final double zeroSign, final String label) {
-        if (expected != 0) {
-            assertBits(expected, actual, label);
-        } else if (zeroSign == 0) {
-            assertEquals(0.0, actual, 0, label);
-        } else {
-            assertBits(Math.copySign(0.0, zeroSign), actual, label);
-        }
+        assertBits(expected != 0 ? expected : Math.copySign(0.0, zeroSign), actual, label);
     }
 
     private static double signedSum(final List<Focus> foci, final double x, final double y) {

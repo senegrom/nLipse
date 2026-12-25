@@ -226,13 +226,10 @@ class BallTest {
     }
 
     @Test
-    void absoluteValueAndNegationKeepTheRadius() {
+    void negationKeepsTheRadius() {
         final Ball ball = Ball.of(new BigDecimal("-2.5"), new BigDecimal("0.125"));
-        assertEquals(new BigDecimal("2.5"), ball.abs().midpoint());
-        assertEquals(new BigDecimal("0.125"), ball.abs().radius());
         assertEquals(new BigDecimal("2.5"), ball.negate().midpoint());
-        assertTrue(Ball.of(new BigDecimal("0.1"), new BigDecimal("0.2")).abs().radius()
-                .compareTo(new BigDecimal("0.2")) == 0, "|x| stays within the same radius of |m|");
+        assertEquals(new BigDecimal("0.125"), ball.negate().radius());
         assertTrue(Ball.ZERO.isExactlyZero());
         assertFalse(Ball.of(BigDecimal.ZERO, new BigDecimal("1e-9")).isExactlyZero());
         assertTrue(Ball.of(BigDecimal.ONE, new BigDecimal("0.5")).isPositive());

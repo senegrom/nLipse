@@ -84,6 +84,25 @@ class ExactFieldMathCostTest {
                 "20 values took " + elapsed / 1_000_000 + " ms of processor time");
     }
 
+    /**
+     * Of a sum this far out only the sign is asked for. 0.1 + 0.2 lies half-way between two doubles,
+     * and to round it, the ladder climbed until the kernel of the third focus showed: half a second
+     * for a value.
+     */
+    @Test
+    void theSignOfAFarGaussianSumNeedsNoLastDigit() {
+        final FocusSet set = FocusSet.from(List.of(
+                new Focus(-1, 0, 0.1), new Focus(-1, 0, 0.2), new Focus(1, 0, 1)));
+        final long start = ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime();
+        for (int repeat = 0; repeat < 20; repeat++) {
+            assertEquals(0.0, ExactFieldMath.gaussian(set, -2.9, 1 + repeat * 0.01, 0.03));
+        }
+        final long elapsed = ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime() - start;
+
+        assertTrue(elapsed < 1_000_000_000L,
+                "20 values took " + elapsed / 1_000_000 + " ms of processor time");
+    }
+
     private static void runZeroBatch() {
         for (int repeat = 0; repeat < 50; repeat++) {
             final double y = -2.5 + repeat * 0.1;

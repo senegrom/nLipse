@@ -276,14 +276,15 @@ final class FocusSet {
      */
     double squaredRatioDifference(final int first, final int second, final double x, final double y,
             final double positiveScale) {
-        final double fromMiddleX = (x - xs[first]) / 2 + (x - xs[second]) / 2;
-        final double fromMiddleY = (y - ys[first]) / 2 + (y - ys[second]) / 2;
+        // In quarters nothing overflows, however far apart two points are. The 16 makes up for them
+        final double fromMiddleX = (x / 4 - xs[first] / 4) + (x / 4 - xs[second] / 4);
+        final double fromMiddleY = (y / 4 - ys[first] / 4) + (y / 4 - ys[second] / 4);
         final double reach = Math.max(Math.abs(fromMiddleX), Math.abs(fromMiddleY));
         // The reach multiplies last, or both parts could overflow with opposite signs
         final double product = reach == 0 ? 0
-                : (xs[second] - xs[first]) * (fromMiddleX / reach)
-                        + (ys[second] - ys[first]) * (fromMiddleY / reach);
-        return product == 0 ? 0 : 2 * (product / positiveScale) * (reach / positiveScale);
+                : (xs[second] / 4 - xs[first] / 4) * (fromMiddleX / reach)
+                        + (ys[second] / 4 - ys[first] / 4) * (fromMiddleY / reach);
+        return product == 0 ? 0 : 16 * (product / positiveScale) * (reach / positiveScale);
     }
 
     private static double scaledAbsoluteDifference(final double first,

@@ -116,11 +116,6 @@ final class Ball {
         return usable() ? new Ball(midpoint.negate(), radius, false) : UNBOUNDED;
     }
 
-    /** {@code |x|} lies within the same radius of {@code |midpoint|}. */
-    Ball abs() {
-        return usable() ? new Ball(midpoint.abs(), radius, false) : UNBOUNDED;
-    }
-
     Ball add(final Ball other, final MathContext context) {
         if (!usable() || !other.usable()) {
             return UNBOUNDED;
