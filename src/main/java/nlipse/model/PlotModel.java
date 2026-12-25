@@ -8,7 +8,7 @@ import nlipse.render.Viewport;
 public final class PlotModel {
     private CurveType curveType;
     private double familyParameter;
-    private final List<Focus> foci;
+    private final List<Focus> foci = new ArrayList<>();
     private double distanceMin;
     private double distanceMax;
     private int curveCount;
@@ -22,23 +22,7 @@ public final class PlotModel {
     private int selectedFocusIndex;
 
     public PlotModel(final PlotConfig config) {
-        if (config == null) {
-            throw new IllegalArgumentException("Configuration is required");
-        }
-        curveType = config.curveType();
-        familyParameter = config.familyParameter();
-        foci = new ArrayList<>(config.foci());
-        distanceMin = config.distanceMin();
-        distanceMax = config.distanceMax();
-        curveCount = config.curveCount();
-        viewport = config.viewport();
-        defaultViewport = config.viewport();
-        showBackground = config.showBackground();
-        showExtrema = config.showExtrema();
-        antiAlias = config.antiAlias();
-        logSpacing = config.logSpacing();
-        showLegend = config.showLegend();
-        selectedFocusIndex = -1;
+        apply(config);
     }
 
     public synchronized PlotSnapshot snapshot() {

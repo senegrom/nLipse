@@ -90,6 +90,11 @@ class PlotCanvasTest {
         assertEquals(Color.RED.getRGB(), committed.getRGB(3, 1));
         assertEquals(PlotCanvas.UNCOMPUTED_BACKGROUND.getRGB(),
                 committed.getRGB(0, 1));
+
+        // The wheel clicked without a move leaves the picture as it is
+        assertTrue(canvas.beginPanPreview());
+        canvas.commitPanPreview();
+        assertArrayEquals(pixels(committed), pixels(canvas.snapshotImage()));
     }
 
     /** The last picture was stretched to the new shape until the next one was drawn. */

@@ -52,14 +52,7 @@ public final class PlotWindow extends JFrame {
     final JCheckBox antiAlias = new JCheckBox("Anti-alias lines and markers");
     final JCheckBox showLegend = new JCheckBox("Level legend");
     final DefaultTableModel focusTableModel = new DefaultTableModel(
-            new String[]{"X", "Y", "Weight"}, 0) {
-        private static final long serialVersionUID = 1L;
-
-        @Override
-        public Class<?> getColumnClass(final int columnIndex) {
-            return String.class;
-        }
-    };
+            new String[]{"X", "Y", "Weight"}, 0);
     final JTable focusTable = new JTable(focusTableModel);
     private final JScrollPane tableScroll = new JScrollPane(focusTable);
     final JButton addFocus = new JButton("Add");

@@ -39,14 +39,7 @@ public final class SetupDialog extends JDialog {
     private final JLabel familyParameterLabel = new JLabel("Parameter:");
     final JTextField familyParameter = new JTextField(9);
     final DefaultTableModel focusModel = new DefaultTableModel(
-            new String[]{"X", "Y", "Weight"}, 0) {
-        private static final long serialVersionUID = 1L;
-
-        @Override
-        public Class<?> getColumnClass(final int columnIndex) {
-            return String.class;
-        }
-    };
+            new String[]{"X", "Y", "Weight"}, 0);
     final JTable focusTable = new JTable(focusModel);
     final JTextField distanceMin = new JTextField(8);
     final JTextField distanceMax = new JTextField(8);
@@ -85,8 +78,6 @@ public final class SetupDialog extends JDialog {
     private void initialise(final PlotConfig initial) {
         curveType.setSelectedItem(initial.curveType());
         appliedFamily = initial.curveType();
-        familyParameter.setText(initial.curveType().usesParameter()
-                ? initial.curveType().formatParameter(initial.familyParameter()) : "not used");
         updateCurvePresentation(initial.curveType(), initial.familyParameter());
         for (final Focus focus : initial.foci()) {
             focusModel.addRow(new Object[]{EditableNumbers.format(focus.x()),
@@ -130,8 +121,6 @@ public final class SetupDialog extends JDialog {
                 logSpacing.setSelected(selected.defaultLogSpacing());
                 distanceMin.setText(EditableNumbers.format(PlotConfig.defaults().distanceMin()));
                 distanceMax.setText(EditableNumbers.format(PlotConfig.defaults().distanceMax()));
-                familyParameter.setText(selected.usesParameter()
-                        ? selected.formatParameter(selected.defaultParameter()) : "not used");
                 updateCurvePresentation(selected, selected.defaultParameter());
             }
         });
@@ -243,6 +232,7 @@ public final class SetupDialog extends JDialog {
         familyParameterLabel.setText(enabled ? selected.parameterLabel() + ":" : "Parameter:");
         familyParameter.setEnabled(enabled);
         familyParameter.setEditable(enabled);
+        familyParameter.setText(enabled ? selected.formatParameter(parameter) : "not used");
         familyParameter.setToolTipText(enabled ? selected.parameterDescription() : null);
     }
 
@@ -252,9 +242,7 @@ public final class SetupDialog extends JDialog {
             return;
         }
         try {
-            final double parameter = selected.parseParameter(familyParameter.getText());
-            familyParameter.setText(selected.formatParameter(parameter));
-            updateCurvePresentation(selected, parameter);
+            updateCurvePresentation(selected, selected.parseParameter(familyParameter.getText()));
         } catch (final IllegalArgumentException ignored) {
             // Keep the user's text so Open plot can report the precise validation error.
         }

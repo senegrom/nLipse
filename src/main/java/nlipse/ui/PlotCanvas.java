@@ -18,7 +18,6 @@ final class PlotCanvas extends JComponent {
     static final Color UNCOMPUTED_BACKGROUND = new Color(242, 243, 252);
 
     private transient BufferedImage image;
-    private transient BufferedImage panImage;
     private int panOffsetX;
     private int panOffsetY;
     private boolean panPreview;
@@ -43,15 +42,14 @@ final class PlotCanvas extends JComponent {
 
     /** Plot pixels exactly as currently displayed, excluding transient status badges. */
     BufferedImage snapshotImage() {
-        final BufferedImage displayed = panPreview && panImage != null ? panImage : image;
-        if (displayed == null || getWidth() < 1 || getHeight() < 1) {
+        if (image == null || getWidth() < 1 || getHeight() < 1) {
             return null;
         }
         final BufferedImage snapshot = new BufferedImage(getWidth(), getHeight(),
                 BufferedImage.TYPE_INT_ARGB);
         final Graphics2D graphics = snapshot.createGraphics();
         try {
-            drawDisplayedPlot(graphics, displayed);
+            drawDisplayedPlot(graphics);
         } finally {
             graphics.dispose();
         }
@@ -63,7 +61,6 @@ final class PlotCanvas extends JComponent {
         if (image == null) {
             return false;
         }
-        panImage = image;
         panOffsetX = 0;
         panOffsetY = 0;
         panPreview = true;
@@ -81,19 +78,11 @@ final class PlotCanvas extends JComponent {
         repaint();
     }
 
-    /** Freezes the translated preview so it remains visible while the exact render runs. */
+    /** Freezes the translated preview so it remains visible while the full render runs. */
     void commitPanPreview() {
-        if (!panPreview || panImage == null || getWidth() < 1 || getHeight() < 1) {
-            clearPanPreview();
-            return;
+        if ((panOffsetX != 0 || panOffsetY != 0) && getWidth() > 0 && getHeight() > 0) {
+            image = snapshotImage();
         }
-        if (panOffsetX == 0 && panOffsetY == 0) {
-            image = panImage;
-            clearPanPreview();
-            repaint();
-            return;
-        }
-        image = snapshotImage();
         clearPanPreview();
         repaint();
     }
@@ -103,7 +92,6 @@ final class PlotCanvas extends JComponent {
     }
 
     private void clearPanPreview() {
-        panImage = null;
         panOffsetX = 0;
         panOffsetY = 0;
         panPreview = false;
@@ -125,8 +113,7 @@ final class PlotCanvas extends JComponent {
         super.paintComponent(graphics);
         final Graphics2D g = (Graphics2D) graphics.create();
         try {
-            final BufferedImage displayed = panPreview && panImage != null ? panImage : image;
-            drawDisplayedPlot(g, displayed);
+            drawDisplayedPlot(g);
             if (image == null && !message.isEmpty()) {
                 drawCentredMessage(g, message);
             }
@@ -140,20 +127,19 @@ final class PlotCanvas extends JComponent {
         }
     }
 
-    private void drawDisplayedPlot(final Graphics2D graphics,
-            final BufferedImage displayed) {
+    private void drawDisplayedPlot(final Graphics2D graphics) {
         graphics.setColor(UNCOMPUTED_BACKGROUND);
         graphics.fillRect(0, 0, getWidth(), getHeight());
-        if (displayed == null) {
+        if (image == null) {
             return;
         }
         graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
                 RenderingHints.VALUE_INTERPOLATION_BILINEAR);
         // The view keeps its centre when the canvas is resized: until the next picture is
         // drawn, the last one belongs in the middle, and stretching it would distort it
-        final int left = (getWidth() - displayed.getWidth()) / 2 + (panPreview ? panOffsetX : 0);
-        final int top = (getHeight() - displayed.getHeight()) / 2 + (panPreview ? panOffsetY : 0);
-        graphics.drawImage(displayed, left, top, null);
+        final int left = (getWidth() - image.getWidth()) / 2 + panOffsetX;
+        final int top = (getHeight() - image.getHeight()) / 2 + panOffsetY;
+        graphics.drawImage(image, left, top, null);
     }
 
     private void drawCentredMessage(final Graphics2D g, final String text) {

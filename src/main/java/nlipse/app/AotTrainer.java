@@ -4,6 +4,8 @@ import java.util.List;
 import java.util.stream.IntStream;
 import nlipse.model.CurveType;
 import nlipse.model.Focus;
+import nlipse.model.PlotConfig;
+import nlipse.model.PlotModel;
 import nlipse.model.PlotSnapshot;
 import nlipse.render.CancellationToken;
 import nlipse.render.FieldExtrema;
@@ -22,7 +24,7 @@ public final class AotTrainer {
         System.setProperty("java.awt.headless", "true");
         preloadUiClasses();
         final PlotRenderer renderer = new PlotRenderer();
-        final List<PlotSnapshot> workloads = List.of(
+        final List<PlotConfig> workloads = List.of(
                 ellipse(), cassini(), hyperbola(),
                 magnitudeFamily(CurveType.NEAREST, 0.05, 4.5),
                 magnitudeFamily(CurveType.FARTHEST, 1, 7.5),
@@ -36,7 +38,7 @@ public final class AotTrainer {
                 potential());
         long checksum = 0;
         for (int iteration = 0; iteration < 2; iteration++) {
-            for (final PlotSnapshot workload : workloads) {
+            for (final PlotConfig workload : workloads) {
                 checksum = Long.rotateLeft(checksum, 9) ^ renderSequence(renderer, workload);
             }
         }
@@ -59,24 +61,14 @@ public final class AotTrainer {
         }
     }
 
-    private static long renderSequence(final PlotRenderer renderer,
-            final PlotSnapshot snapshot) {
-        long checksum = render(renderer, snapshot);
-        final Viewport pannedViewport = snapshot.viewport().panPixels(24, -12, 720, 540);
-        final PlotSnapshot panned = new PlotSnapshot(snapshot.curveType(),
-                snapshot.familyParameter(), snapshot.foci(),
-                snapshot.distanceMin(), snapshot.distanceMax(), snapshot.curveCount(),
-                pannedViewport, snapshot.showBackground(), snapshot.showExtrema(),
-                snapshot.antiAlias(), snapshot.logSpacing(), snapshot.showLegend(),
-                snapshot.selectedFocusIndex());
-        checksum ^= Long.rotateLeft(render(renderer, panned), 11);
-        final PlotSnapshot restyled = new PlotSnapshot(snapshot.curveType(),
-                snapshot.familyParameter(), snapshot.foci(),
-                snapshot.distanceMin(), snapshot.distanceMax(), snapshot.curveCount(),
-                snapshot.viewport(), !snapshot.showBackground(), snapshot.showExtrema(),
-                snapshot.antiAlias(), snapshot.logSpacing(), snapshot.showLegend(),
-                snapshot.selectedFocusIndex());
-        checksum ^= Long.rotateLeft(render(renderer, restyled), 23);
+    private static long renderSequence(final PlotRenderer renderer, final PlotConfig workload) {
+        final PlotModel model = new PlotModel(workload);
+        long checksum = render(renderer, model.snapshot());
+        model.setViewport(workload.viewport().panPixels(24, -12, 720, 540));
+        checksum ^= Long.rotateLeft(render(renderer, model.snapshot()), 11);
+        model.resetViewport();
+        model.setShowBackground(!workload.showBackground());
+        checksum ^= Long.rotateLeft(render(renderer, model.snapshot()), 23);
         return checksum;
     }
 
@@ -93,22 +85,22 @@ public final class AotTrainer {
                 ^ Integer.toUnsignedLong(centre);
     }
 
-    private static PlotSnapshot ellipse() {
-        return new PlotSnapshot(CurveType.LIPSE, CurveType.LIPSE.defaultParameter(),
+    private static PlotConfig ellipse() {
+        return new PlotConfig(CurveType.LIPSE, CurveType.LIPSE.defaultParameter(),
                 List.of(new Focus(2, 0, 1), new Focus(0, 1, 1),
                         new Focus(-1, -1.5, 1)),
                 2, 12, 24, new Viewport(-4, 4, -3, 3),
-                true, true, true, false, true, -1);
+                true, true, true, false, true);
     }
 
-    private static PlotSnapshot cassini() {
-        return new PlotSnapshot(CurveType.CASSIN, CurveType.CASSIN.defaultParameter(),
+    private static PlotConfig cassini() {
+        return new PlotConfig(CurveType.CASSIN, CurveType.CASSIN.defaultParameter(),
                 List.of(new Focus(-1.2, 0, 1), new Focus(1.2, 0, 1)),
                 0.05, 12, 24, new Viewport(-3, 3, -2.5, 2.5),
-                true, true, true, true, true, -1);
+                true, true, true, true, true);
     }
 
-    private static PlotSnapshot hyperbola() {
+    private static PlotConfig hyperbola() {
         final List<Focus> foci = IntStream.range(0, 40)
                 .mapToObj(index -> {
                     final double angle = index * Math.TAU / 40;
@@ -116,35 +108,35 @@ public final class AotTrainer {
                             0.5 + index % 5 * 0.25);
                 })
                 .toList();
-        return new PlotSnapshot(CurveType.HYPERB, CurveType.HYPERB.defaultParameter(), foci,
+        return new PlotConfig(CurveType.HYPERB, CurveType.HYPERB.defaultParameter(), foci,
                 0.05, 5, 20, new Viewport(-4, 4, -3, 3),
-                false, true, true, false, true, -1);
+                false, true, true, false, true);
     }
 
-    private static PlotSnapshot magnitudeFamily(final CurveType type,
+    private static PlotConfig magnitudeFamily(final CurveType type,
             final double minimum, final double maximum) {
         return parameterFamily(type, type.defaultParameter(), minimum, maximum);
     }
 
-    private static PlotSnapshot parameterFamily(final CurveType type, final double parameter,
+    private static PlotConfig parameterFamily(final CurveType type, final double parameter,
             final double minimum, final double maximum) {
-        return new PlotSnapshot(type, parameter,
+        return new PlotConfig(type, parameter,
                 List.of(
                         new Focus(-1.7, -0.2, 1),
                         new Focus(1.5, 0.1, 0.65),
                         new Focus(0.2, 1.8, -1.25),
                         new Focus(0, -1.5, 0)),
                 minimum, maximum, 22, new Viewport(-4, 4, -3, 3),
-                true, true, true, false, true, -1);
+                true, true, true, false, true);
     }
 
-    private static PlotSnapshot potential() {
-        return new PlotSnapshot(CurveType.POTENTIAL, CurveType.POTENTIAL.defaultParameter(),
+    private static PlotConfig potential() {
+        return new PlotConfig(CurveType.POTENTIAL, CurveType.POTENTIAL.defaultParameter(),
                 List.of(
                         new Focus(-1.2, 0, 1),
                         new Focus(1.2, 0, -1),
                         new Focus(0, 1.6, 0.65)),
                 -2.5, 2.5, 25, new Viewport(-4, 4, -3, 3),
-                true, true, true, false, true, -1);
+                true, true, true, false, true);
     }
 }

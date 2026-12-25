@@ -79,7 +79,7 @@ public final class AsyncRenderService implements AutoCloseable {
         worker = Thread.ofPlatform().name("nlipse-renderer").daemon().start(this::workerLoop);
     }
 
-    public long submitInteractive(final RenderRequest request,
+    public void submitInteractive(final RenderRequest request,
             final Consumer<RenderResult> onSuccess,
             final Consumer<Throwable> onFailure) {
         Objects.requireNonNull(request, "request");
@@ -98,7 +98,6 @@ public final class AsyncRenderService implements AutoCloseable {
                 worker.interrupt();
             }
             monitor.notifyAll();
-            return sequence;
         }
     }
 

@@ -78,20 +78,13 @@ final class FieldGrid {
     }
 
     /**
-     * Builds a coarser grid by selecting samples from this grid without evaluating the field again.
+     * Builds a coarser grid by selecting samples from this full one without evaluating the field again.
      */
     FieldGrid coarsen(final int requestedStep, final Viewport viewport) {
-        if (viewport == null) {
-            throw new IllegalArgumentException("Viewport is required");
+        if (viewport == null || step != 1) {
+            throw new IllegalArgumentException("A viewport and a grid with a sample in every pixel are required");
         }
         final int targetStep = Math.max(1, requestedStep);
-        if (targetStep == step) {
-            return this;
-        }
-        if (targetStep < step || targetStep % step != 0) {
-            throw new IllegalArgumentException("Target step must be a multiple of the source step");
-        }
-
         final int targetColumns = Math.ceilDiv(pixelWidth - 1, targetStep) + 1;
         final int targetRows = Math.ceilDiv(pixelHeight - 1, targetStep) + 1;
         final int[] targetPixelXs = new int[targetColumns];
@@ -104,29 +97,18 @@ final class FieldGrid {
         for (int row = 0; row < targetRows; row++) {
             final int pixelY = Math.min(row * targetStep, pixelHeight - 1);
             targetPixelYs[row] = pixelY;
-            final int sourceOffset = sourceIndex(pixelY, pixelHeight, rows) * columns;
+            final int sourceOffset = pixelY * columns;
             final int targetOffset = row * targetColumns;
             for (int column = 0; column < targetColumns; column++) {
-                targetValues[targetOffset + column] = values[sourceOffset
-                        + sourceIndex(targetPixelXs[column], pixelWidth, columns)];
+                targetValues[targetOffset + column] = values[sourceOffset + targetPixelXs[column]];
             }
         }
 
-        final FieldGrid rootSource = sampleSource == null ? this
-                : Optional.ofNullable(sampleSource.get()).orElse(this);
         return new FieldGrid(pixelWidth, pixelHeight, targetStep,
                 targetColumns, targetRows, targetPixelXs, targetPixelYs, targetValues,
                 extrema(viewport, pixelWidth, pixelHeight, targetPixelXs, targetPixelYs,
                         targetValues, CancellationToken.NONE),
-                rootSource);
-    }
-
-    private int sourceIndex(final int pixelCoordinate, final int pixelResolution,
-            final int sampleCount) {
-        if (pixelCoordinate == pixelResolution - 1) {
-            return sampleCount - 1;
-        }
-        return pixelCoordinate / step;
+                this);
     }
 
     static FieldGrid fromFullResolutionValues(final Viewport viewport, final int pixelWidth,

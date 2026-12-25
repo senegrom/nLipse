@@ -11,11 +11,8 @@ import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import nlipse.math.DistanceField;
@@ -44,15 +41,10 @@ public final class PlotRenderer implements RenderEngine {
     private static final int[] BACKGROUND_PALETTE = createBackgroundPalette();
 
     private final long cacheBudgetBytes;
-    private final long worldTileBudgetBytes;
-    private final long gridBudgetBytes;
-    private final long contourBudgetBytes;
-    private final long layerBudgetBytes;
     private final WorldFieldCache worldFieldCache;
-    private final Map<FieldKey, FieldGrid> gridCache = new LinkedHashMap<>(8, 0.75f, true);
-    private final Map<ContourKey, ContourGeometry> contourCache =
-            new LinkedHashMap<>(8, 0.75f, true);
-    private final Map<LayerKey, BufferedImage> layerCache = new LinkedHashMap<>(8, 0.75f, true);
+    private final SizedCache<FieldKey, FieldGrid> gridCache;
+    private final SizedCache<ContourKey, ContourGeometry> contourCache;
+    private final SizedCache<LayerKey, BufferedImage> layerCache;
     private final AtomicLong cacheHits = new AtomicLong();
     private final AtomicLong cacheMisses = new AtomicLong();
     private final AtomicLong derivedGridHits = new AtomicLong();
@@ -62,18 +54,13 @@ public final class PlotRenderer implements RenderEngine {
     private final AtomicLong layerCacheMisses = new AtomicLong();
     private final AtomicLong fullQualityPreviewHits = new AtomicLong();
     private final AtomicLong exactEvaluations = new AtomicLong();
-    private long cachedGridBytes;
-    private long cachedContourBytes;
-    private long cachedLayerBytes;
 
     public PlotRenderer() {
         cacheBudgetBytes = cacheBudgetBytes();
-        worldTileBudgetBytes = cacheBudgetBytes * 45 / 100;
-        gridBudgetBytes = cacheBudgetBytes * 20 / 100;
-        contourBudgetBytes = cacheBudgetBytes * 15 / 100;
-        layerBudgetBytes = cacheBudgetBytes - worldTileBudgetBytes
-                - gridBudgetBytes - contourBudgetBytes;
-        worldFieldCache = new WorldFieldCache(worldTileBudgetBytes);
+        worldFieldCache = new WorldFieldCache(cacheBudgetBytes * 45 / 100);
+        gridCache = new SizedCache<>(cacheBudgetBytes * 20 / 100, FieldGrid::estimatedBytes);
+        contourCache = new SizedCache<>(cacheBudgetBytes * 15 / 100, ContourGeometry::estimatedBytes);
+        layerCache = new SizedCache<>(cacheBudgetBytes * 20 / 100, PlotRenderer::imageBytes);
     }
 
     @Override
@@ -182,26 +169,16 @@ public final class PlotRenderer implements RenderEngine {
 
     private RenderArtifacts fullQualityArtifacts(final RenderRequest request) {
         final FieldKey fullFieldKey = FieldKey.from(request).withSampleStep(1);
-        final FieldGrid grid;
-        synchronized (gridCache) {
-            grid = gridCache.get(fullFieldKey);
-        }
+        final FieldGrid grid = gridCache.get(fullFieldKey);
         if (grid == null) {
             return null;
         }
         final double[] levels = contourLevels(request.snapshot(), grid);
-        final ContourGeometry contours;
-        synchronized (contourCache) {
-            contours = contourCache.get(ContourKey.from(fullFieldKey, levels));
-        }
+        final ContourGeometry contours = contourCache.get(ContourKey.from(fullFieldKey, levels));
         if (contours == null) {
             return null;
         }
-        final LayerKey fullLayerKey = LayerKey.from(request).asFullQuality();
-        final BufferedImage layer;
-        synchronized (layerCache) {
-            layer = layerCache.get(fullLayerKey);
-        }
+        final BufferedImage layer = layerCache.get(LayerKey.from(request).asFullQuality());
         if (layer == null) {
             return null;
         }
@@ -215,27 +192,22 @@ public final class PlotRenderer implements RenderEngine {
     private FieldGrid getGrid(final RenderRequest request, final DistanceField field,
             final ExactBudget exactBudget, final CancellationToken token) {
         final FieldKey key = FieldKey.from(request);
-        synchronized (gridCache) {
-            final FieldGrid cached = gridCache.get(key);
-            if (cached != null) {
-                cacheHits.incrementAndGet();
-                return cached;
-            }
+        final FieldGrid cached = gridCache.get(key);
+        if (cached != null) {
+            cacheHits.incrementAndGet();
+            return cached;
         }
 
         if (key.sampleStep() > 1) {
-            final FieldKey fullKey = key.withSampleStep(1);
-            final FieldGrid fullGrid;
-            synchronized (gridCache) {
-                fullGrid = gridCache.get(fullKey);
-            }
+            final FieldGrid fullGrid = gridCache.get(key.withSampleStep(1));
             if (fullGrid != null) {
                 token.throwIfCancelled();
                 final FieldGrid derived = fullGrid.coarsen(key.sampleStep(),
                         request.snapshot().viewport());
                 derivedGridHits.incrementAndGet();
                 cacheHits.incrementAndGet();
-                return cacheGrid(key, derived);
+                gridCache.put(key, derived);
+                return derived;
             }
         }
 
@@ -253,59 +225,28 @@ public final class PlotRenderer implements RenderEngine {
             }
         }
         token.throwIfCancelled();
-        return exactBudget.exhausted() ? sampled : cacheGrid(key, sampled);
-    }
-
-    private FieldGrid cacheGrid(final FieldKey key, final FieldGrid sampled) {
-        synchronized (gridCache) {
-            final FieldGrid raced = gridCache.get(key);
-            if (raced != null) {
-                cacheHits.incrementAndGet();
-                return raced;
-            }
-            final long bytes = sampled.estimatedBytes();
-            if (bytes > gridBudgetBytes) {
-                return sampled;
-            }
+        if (!exactBudget.exhausted()) {
             gridCache.put(key, sampled);
-            cachedGridBytes += bytes;
-            evictOversizedGridCache();
-            return sampled;
         }
+        return sampled;
     }
 
     private BufferedImage getStaticLayer(final RenderRequest request, final FieldGrid grid,
             final RenderPackage completed, final boolean cacheable,
             final CancellationToken token) {
         final LayerKey key = LayerKey.from(request);
-        synchronized (layerCache) {
-            final BufferedImage cached = layerCache.get(key);
-            if (cached != null) {
-                layerCacheHits.incrementAndGet();
-                return cached;
-            }
+        final BufferedImage cached = layerCache.get(key);
+        if (cached != null) {
+            layerCacheHits.incrementAndGet();
+            return cached;
         }
 
         layerCacheMisses.incrementAndGet();
         final BufferedImage rendered = renderStaticLayer(request, grid, completed, token);
-        if (!cacheable) {
-            return rendered;
-        }
-        final long bytes = imageBytes(rendered);
-        if (bytes > layerBudgetBytes) {
-            return rendered;
-        }
-        synchronized (layerCache) {
-            final BufferedImage raced = layerCache.get(key);
-            if (raced != null) {
-                layerCacheHits.incrementAndGet();
-                return raced;
-            }
+        if (cacheable) {
             layerCache.put(key, rendered);
-            cachedLayerBytes += bytes;
-            evictOversizedLayerCache();
-            return rendered;
         }
+        return rendered;
     }
 
     private BufferedImage renderStaticLayer(final RenderRequest request,
@@ -338,64 +279,20 @@ public final class PlotRenderer implements RenderEngine {
             final FieldGrid grid, final DistanceField field, final double[] levels,
             final ExactBudget exactBudget, final CancellationToken token) {
         final ContourKey key = ContourKey.from(request, levels);
-        synchronized (contourCache) {
-            final ContourGeometry cached = contourCache.get(key);
-            if (cached != null) {
-                contourCacheHits.incrementAndGet();
-                return cached;
-            }
+        final ContourGeometry cached = contourCache.get(key);
+        if (cached != null) {
+            contourCacheHits.incrementAndGet();
+            return cached;
         }
 
         contourCacheMisses.incrementAndGet();
         // A grid without finite samples already has no levels to trace.
         final ContourGeometry traced = ContourGeometry.trace(grid, field,
                 request.snapshot().viewport(), levels, token);
-        if (exactBudget.exhausted()) {
-            return traced;
-        }
-        final long bytes = traced.estimatedBytes();
-        if (bytes > contourBudgetBytes) {
-            return traced;
-        }
-        synchronized (contourCache) {
-            final ContourGeometry raced = contourCache.get(key);
-            if (raced != null) {
-                contourCacheHits.incrementAndGet();
-                return raced;
-            }
+        if (!exactBudget.exhausted()) {
             contourCache.put(key, traced);
-            cachedContourBytes += bytes;
-            evictOversizedContourCache();
-            return traced;
         }
-    }
-
-    private void evictOversizedGridCache() {
-        final Iterator<Map.Entry<FieldKey, FieldGrid>> entries = gridCache.entrySet().iterator();
-        while (cachedGridBytes > gridBudgetBytes && gridCache.size() > 1 && entries.hasNext()) {
-            final Map.Entry<FieldKey, FieldGrid> entry = entries.next();
-            cachedGridBytes -= entry.getValue().estimatedBytes();
-            entries.remove();
-        }
-    }
-
-    private void evictOversizedContourCache() {
-        final Iterator<Map.Entry<ContourKey, ContourGeometry>> entries =
-                contourCache.entrySet().iterator();
-        while (cachedContourBytes > contourBudgetBytes && entries.hasNext()) {
-            final Map.Entry<ContourKey, ContourGeometry> entry = entries.next();
-            cachedContourBytes -= entry.getValue().estimatedBytes();
-            entries.remove();
-        }
-    }
-
-    private void evictOversizedLayerCache() {
-        final Iterator<Map.Entry<LayerKey, BufferedImage>> entries = layerCache.entrySet().iterator();
-        while (cachedLayerBytes > layerBudgetBytes && entries.hasNext()) {
-            final Map.Entry<LayerKey, BufferedImage> entry = entries.next();
-            cachedLayerBytes -= imageBytes(entry.getValue());
-            entries.remove();
-        }
+        return traced;
     }
 
     private static long cacheBudgetBytes() {
@@ -815,16 +712,8 @@ public final class PlotRenderer implements RenderEngine {
 
     public String cacheSummary() {
         final long exact = getExactEvaluations();
-        long cachedBytes = worldFieldCache.cachedBytes();
-        synchronized (gridCache) {
-            cachedBytes += cachedGridBytes;
-        }
-        synchronized (contourCache) {
-            cachedBytes += cachedContourBytes;
-        }
-        synchronized (layerCache) {
-            cachedBytes += cachedLayerBytes;
-        }
+        final long cachedBytes = worldFieldCache.cachedBytes()
+                + gridCache.bytes() + contourCache.bytes() + layerCache.bytes();
         return String.format(Locale.ROOT,
                 "tiles %d/%d (%d reused), grid %d/%d (+%d derived), "
                         + "contour %d/%d, layer %d/%d (+%d full-preview), %.1f/%.1f MiB%s",

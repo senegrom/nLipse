@@ -130,9 +130,10 @@ final class WorldFieldCache {
 
     private Lattice selectLattice(final FieldIdentity identity,
             final SamplingLattice requested) {
-        final LatticeKey key = LatticeKey.from(identity, requested);
+        final LatticeKey key = new LatticeKey(identity,
+                requested.shifted(-requested.offsetX(), -requested.offsetY()));
         synchronized (tiles) {
-            return lattices.computeIfAbsent(key, ignored -> new Lattice(key, requested));
+            return lattices.computeIfAbsent(key, Lattice::new);
         }
     }
 
@@ -157,7 +158,7 @@ final class WorldFieldCache {
                             continue;
                         }
                         final long globalY = tileOriginY + localY;
-                        final double worldY = lattice.worldY(globalY);
+                        final double worldY = lattice.key.root().worldYAtIndex(globalY);
                         for (int localX = request.minimumLocalX();
                                 localX <= request.maximumLocalX(); localX++) {
                             final int valueIndex = localY * TILE_SIZE + localX;
@@ -169,7 +170,7 @@ final class WorldFieldCache {
                                 token.throwIfCancelled();
                             }
                             final long globalX = tileOriginX + localX;
-                            final double worldX = lattice.worldX(globalX);
+                            final double worldX = lattice.key.root().worldXAtIndex(globalX);
                             request.tile().values[valueIndex] = field.value(worldX, worldY);
                             request.tile().present.set(valueIndex);
                         }
@@ -237,32 +238,15 @@ final class WorldFieldCache {
 
     private static final class Lattice {
         private final LatticeKey key;
-        private final SamplingLattice coordinates;
         private int tileCount;
 
-        Lattice(final LatticeKey key, final SamplingLattice coordinates) {
+        Lattice(final LatticeKey key) {
             this.key = key;
-            this.coordinates = coordinates;
-        }
-
-        double worldX(final long globalX) {
-            return coordinates.worldXAtIndex(globalX);
-        }
-
-        double worldY(final long globalY) {
-            return coordinates.worldYAtIndex(globalY);
         }
     }
 
-    /** A lattice without its pan offset; a record compares doubles bit by bit. */
-    private record LatticeKey(FieldIdentity identity, double originX, double rootXMax,
-            double originY, double rootYMin, double stepX, double stepY,
-            int pixelWidth, int pixelHeight) {
-        static LatticeKey from(final FieldIdentity identity, final SamplingLattice lattice) {
-            return new LatticeKey(identity, lattice.originX(), lattice.rootXMax(),
-                    lattice.originY(), lattice.rootYMin(), lattice.stepX(),
-                    lattice.stepY(), lattice.pixelWidth(), lattice.pixelHeight());
-        }
+    /** A field on a lattice without its pan offset; a record compares doubles bit by bit. */
+    private record LatticeKey(FieldIdentity identity, SamplingLattice root) {
     }
 
     private record TileKey(Lattice lattice, long tileX, long tileY) {

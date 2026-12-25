@@ -48,8 +48,6 @@ public final class AtomicFiles {
                 .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append)
                 .toString();
         final Path temporary = createSibling(parent, "." + stem + '-');
-        boolean moved = false;
-        Throwable primaryFailure = null;
         try {
             try {
                 writer.write(temporary);
@@ -72,22 +70,13 @@ public final class AtomicFiles {
             } catch (final AccessDeniedException denied) {
                 throw new IOException(whyRefused(temporary, absolute), denied);
             }
-            moved = true;
         } catch (final IOException | RuntimeException | Error failure) {
-            primaryFailure = failure;
-            throw failure;
-        } finally {
-            if (!moved) {
-                try {
-                    Files.deleteIfExists(temporary);
-                } catch (final IOException | RuntimeException cleanupFailure) {
-                    if (primaryFailure != null) {
-                        primaryFailure.addSuppressed(cleanupFailure);
-                    } else {
-                        throw cleanupFailure;
-                    }
-                }
+            try {
+                Files.deleteIfExists(temporary);
+            } catch (final IOException | RuntimeException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
             }
+            throw failure;
         }
     }
 
