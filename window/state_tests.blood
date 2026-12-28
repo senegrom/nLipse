@@ -5,13 +5,13 @@ namespace nlipse_window
 struct Desk { s: State, w: ui.Scene<Msg>, shell: ui.FakeShell, now: u64 = 0 }
 
 /// In a window where the plot has 1000 by `high` pixels.
-fn desk(setup: nlipse.Setup, high: f32 = 1000.0) -> Desk needs { std.tasks.Tasks } {
+fn desk(setup: nlipse.Setup, high: f32 = 1000.0, painted: bool = true) -> Desk needs { std.tasks.Tasks } {
     let (w, h) = (1340.0f32, high + 26.0)
     let d = Desk { s: State.new(setup), w: ui.Scene.new<Msg>(w, h), shell: ui.FakeShell {} }
     d.w.prefer(.Instant)
     d.s.area = area_of(ui.Size { w, h }, ui.PixelSize { w: w.to_u32(), h: h.to_u32() })
     d.step()
-    d.picture()
+    if painted { d.picture() }
     d
 }
 
@@ -439,9 +439,10 @@ test "what is under the mouse is told with as many digits as the picture can sho
 test "the table shows as many foci as there is room for, and rolls to the selected one" {
     provide { std.tasks.PoolTasks } {
         let many: Vec<nlipse.Focus> = [focus((i % 40).to_f64() * 0.2 - 4.0, (i / 40).to_f64() * 0.2 - 4.0, 1.0) for i in 0..1000u64]
-        let d = desk(plain_setup(many))
+        // Without pictures, for with so many foci they would take a machine of GitHub half a minute.
+        let d = desk(plain_setup(many), 1000.0, false)
         // In a low window three, and in a high one more.
-        assert desk(plain_setup(many), 600.0).s.rows == 3 && desk(plain_setup(many), 1500.0).s.rows > d.s.rows
+        assert desk(plain_setup(many), 600.0, false).s.rows == 3 && desk(plain_setup(many), 1500.0, false).s.rows > d.s.rows
         d.tell(.Choose { i: 500 })
         assert d.s.first_row == 501 - d.s.rows
         d.tell(.RollTo { row: 494 })
