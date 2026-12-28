@@ -1,0 +1,34 @@
+/// Draws the scene with a given number in a table of scenes (see reference/java/nlipse/render/Curves.java) into a PNG or SVG file, and says how
+/// long each part took at best in so many rounds.
+///
+///     blood run --release nlipse.snapshot.main -- reference/curves.txt 5 800 600 picture.png 10
+namespace nlipse.snapshot
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, image.Error } {
+    let args = std.os.args()
+    let (width, height) = (std.num.parse_u64(args[2]) ?? 800, std.num.parse_u64(args[3]) ?? 600)
+    let scene = nlipse.against_curves.scenes(std.sys.Fs.read_text(args[0])?)[(std.num.parse_u64(args[1]) ?? 1) - 1].clone()
+    let s = scene.setup
+    let (best, file) = (Vec.filled(4, std.u64.MAX), Vec.new<u8>())
+    provide { std.tasks.PoolTasks } {
+        for _ in 0..std.num.parse_u64(args[5]) ?? 1 {
+            let times: Vec<u64> = [std.perf.now_ns()]
+            let picture = nlipse.Picture.in_frame(s.field(), nlipse.Sight.Region { view: s.view }.frame(width, height))
+            times.push(std.perf.now_ns())
+            let (l, extent) = (nlipse.Leveling.new(nlipse.NOT_CHOSEN.0, nlipse.NOT_CHOSEN.1), picture.extent(s.in_ratios))
+            if extent is .Some(e) { l.settle(e, s.in_ratios) }
+            let plot = nlipse.Plot.of(move picture, extent, l.shown, s.count, s.in_ratios, nlipse.Look { shaded: true, extremes: true, legend: true, selected: .Some(0), scale: 1.0 })
+            times.push(std.perf.now_ns())
+            let pixels = plot.canvas().pixels
+            times.push(std.perf.now_ns())
+            let bytes: [u8] = plot.svg(s)
+            file = if args[4].ends_with(".svg") { bytes.to_vec() } else { image.png_encode(image.Image { w: width.to_u32(), h: height.to_u32(), pixels })? }
+            for i in 0..3u64 { best[i] = std.num.min(best[i], times[i + 1] - times[i]) }
+            best[3] = std.num.min(best[3], times[3] - times[0])
+        }
+    }
+    std.sys.Fs.write(args[4], file)?
+    for (i, part) in [(0u64, "values"), (1, "curves"), (2, "drawing"), (3, "all")] { std.sys.Stdio.write_out("$part ${(best[i].to_f64() / 1e5).round() / 10.0} ms  ")? }
+    std.sys.Stdio.write_out("\n")?
+    0
+}

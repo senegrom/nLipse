@@ -1,0 +1,214 @@
+/// The curves of levels in a picture, by marching squares: where the values at the corners of a cell lie on both sides of a level, its
+/// curve goes through that cell.
+namespace nlipse
+
+/// So many levels from `least` to `most`, evenly spaced, or in equal ratios if all are positive. There are fewer if doubles cannot tell
+/// them apart.
+pub fn levels(least: f64, most: f64, count: u64, in_ratios: bool) -> Vec<f64> {
+    let found: Vec<f64> = [least]
+    let size = std.f64.max(-least, most)
+    let last_digit = std.f64.from_bits(size.to_bits() + 1) - size
+    for i in 1..count {
+        let part = i.to_f64() / (count - 1).to_f64()
+        let level = if in_ratios && least > 0.0 { (least.ln() + (most.ln() - least.ln()) * part).exp() } else { between(least, most, part) }
+        // From -1 to 0.5 the 0 can come out as -6e-17. Its curve closes around the wells of bell curves, instead of being the line between
+        // wells and hills.
+        if least < 0.0 && most > 0.0 && level.abs() <= 4.0 * last_digit { level = 0.0 }
+        if i == count - 1 || level > most { level = most }
+        if level > found[found.len() - 1] { found.push(level) }
+    }
+    found
+}
+
+/// A line from point to point, in pixels from the first place of the picture. A closed one ends where it begins. No point comes twice in a
+/// row.
+pub struct Curve { pub points: Vec<(f64, f64)> }
+
+/// The curves of each level. The levels come in ascending order.
+pub fn Picture.curves(p: Picture, levels: Vec<f64>) -> Vec<Vec<Curve>> needs { std.tasks.Tasks } {
+    let crossed = std.tasks.par_map_dynamic([row for row in 0..p.ys.len() - 1], 8, { row => crossed_cells(p.rows[row], p.rows[row + 1], levels) })
+    let cells = [Vec.new<(u64, u64)>() for _ in levels]
+    for row in 0..crossed.len() { for (column, i) in crossed[row] { cells[i].push((column, row)) } }
+    std.tasks.par_map_dynamic([i for i in 0..levels.len()], 1, { i => p.traced(levels[i], cells[i]) })
+}
+
+/// The curves of a level that goes through these cells.
+fn Picture.traced(p: Picture, level: f64, cells: Vec<(u64, u64)>) -> Vec<Curve> {
+    let t = Tracing { level, points: [], beside: [], on_edge: Map.new() }
+    for (column, row) in cells { p.cross(mut t, column, row) }
+    t.joined()
+}
+
+/// The cells between two rows in which there is a level between the values of the corners: their columns, and the numbers of the levels.
+fn crossed_cells(above: Vec<f64>, below: Vec<f64>, levels: Vec<f64>) -> Vec<(u64, u64)> {
+    let (found, first) = (Vec.new<(u64, u64)>(), 0u64)
+    // The lower and the higher value of the column before, and whether both are finite.
+    let (low, high, good) = (0.0f64, 0.0f64, false)
+    for column in 0..above.len() {
+        let (a, b) = if above[column] < below[column] { (above[column], below[column]) } else { (below[column], above[column]) }
+        let finite = a > -std.f64.INFINITY && b < std.f64.INFINITY
+        if good && finite {
+            let (least, most) = (std.f64.min(low, a), std.f64.max(high, b))
+            // The first level that a cell reaches is near that of the cell before.
+            while first > 0 && levels[first - 1] >= least { first -= 1 }
+            while first < levels.len() && levels[first] < least { first += 1 }
+            for i in first..levels.len() {
+                if levels[i] > most { break }
+                found.push((column - 1, i))
+            }
+        }
+        low = a
+        high = b
+        good = finite
+    }
+    found
+}
+
+/// The curves of a level while they are made: points on the edges between neighbouring places, each joined to one or two others.
+struct Tracing {
+    level: f64
+    points: Vec<(f64, f64)>
+    beside: Vec<(u64, u64)>
+    /// The point on an edge.
+    on_edge: Map<u64, u64>
+}
+
+const NOBODY: u64 = 0xffff_ffff_ffff_ffff
+
+/// Whether a value is at the level or above. A negative zero is a value below 0 that is too small for a double.
+fn Tracing.is_reached_by(t: Tracing, value: f64) -> bool { value > t.level || (value == t.level && (value != 0.0 || value.to_bits() == 0)) }
+
+/// Leads the curve through a cell.
+fn Picture.cross(p: Picture, mut t: Tracing, column: u64, row: u64) {
+    let (a, b) = (t.is_reached_by(p.rows[row][column]), t.is_reached_by(p.rows[row][column + 1]))
+    let (d, c) = (t.is_reached_by(p.rows[row + 1][column]), t.is_reached_by(p.rows[row + 1][column + 1]))
+    // Top, right, bottom, left.
+    let found: Vec<u64> = []
+    if a != b { found.push(p.point(mut t, column, row, false)) }
+    if b != c { found.push(p.point(mut t, column + 1, row, true)) }
+    if c != d { found.push(p.point(mut t, column, row + 1, false)) }
+    if d != a { found.push(p.point(mut t, column, row, true)) }
+    if found.len() == 2 { t.join(found[0], found[1]) }
+    if found.len() == 4 {
+        // At a saddle two curves come near each other. They cut off one pair of corners or the other.
+        if p.cuts_off_top_right(t, column, row) {
+            t.join(found[0], found[1])
+            t.join(found[2], found[3])
+        } else {
+            t.join(found[3], found[0])
+            t.join(found[1], found[2])
+        }
+    }
+}
+
+/// Along every line that is parallel to an edge the values in a cell are taken to change evenly. Its curves are then hyperbolas, and the
+/// sign of a determinant tells which corners they go around. Where that is 0, the value in the middle does.
+fn Picture.cuts_off_top_right(p: Picture, t: Tracing, column: u64, row: u64) -> bool {
+    let over = [Exact.of(p.rows[row + i / 2][column + i % 2]).sub(Exact.of(t.level)) for i in 0..4u64]
+    let sign = over[0].mul(over[3]).sub(over[1].mul(over[2]))
+    if !sign.is_zero() { return !sign.is_neg() }
+    let middle = p.field.row([p.xs[column] / 2.0 + p.xs[column + 1] / 2.0], p.ys[row] / 2.0 + p.ys[row + 1] / 2.0)[0]
+    t.is_reached_by(middle) == t.is_reached_by(p.rows[row][column])
+}
+
+fn Tracing.join(mut t: Tracing, one: u64, other: u64) {
+    for (from, to) in [(one, other), (other, one)] { t.beside[from] = if t.beside[from].0 == NOBODY { (to, NOBODY) } else { (t.beside[from].0, to) } }
+}
+
+/// The number of the point on the edge that leads from a place to the next one, across or down.
+fn Picture.point(p: Picture, mut t: Tracing, column: u64, row: u64, down: bool) -> u64 {
+    let edge = 2 * (row * p.xs.len() + column) + (if down { 1 } else { 0 })
+    if t.on_edge.get_cloned(edge) is .Some(number) { return number }
+    let part = p.crossing(t, column, row, down)
+    t.points.push(if down { (column.to_f64(), row.to_f64() + part) } else { (column.to_f64() + part, row.to_f64()) })
+    t.beside.push((NOBODY, NOBODY))
+    let _ = t.on_edge.insert(edge, t.points.len() - 1)
+    t.points.len() - 1
+}
+
+/// The curves from end to end, and then those that are closed.
+fn Tracing.joined(t: Tracing) -> Vec<Curve> {
+    let (done, curves) = (Vec.filled(t.points.len(), false), Vec.new<Curve>())
+    for closed in [false, true] {
+        for start in 0..t.points.len() {
+            if done[start] || (!closed && t.beside[start].1 != NOBODY) { continue }
+            let (points, at, before) = (Vec.new<(f64, f64)>(), start, NOBODY)
+            while at != NOBODY && !done[at] {
+                done[at] = true
+                // Through a corner a curve comes on two edges at once.
+                if points.is_empty() || points[points.len() - 1] != t.points[at] { points.push(t.points[at]) }
+                let next = if t.beside[at].0 == before { t.beside[at].1 } else { t.beside[at].0 }
+                before = at
+                at = next
+            }
+            if closed && points[points.len() - 1] != points[0] { points.push(points[0]) }
+            if points.len() > 1 { curves.push(Curve { points }) }
+        }
+    }
+    curves
+}
+
+/// The value at the place so many steps along an edge from its first one, or no number if there is none.
+fn Picture.along(p: Picture, column: u64, row: u64, down: bool, steps: i64) -> f64 {
+    let (x, y) = if down { (column.to_i64(), row.to_i64() + steps) } else { (column.to_i64() + steps, row.to_i64()) }
+    if x < 0 || y < 0 || x >= p.xs.len().to_i64() || y >= p.ys.len().to_i64() { return std.f64.NAN }
+    let value = p.rows[y.to_u64()][x.to_u64()]
+    if value.is_finite() { value } else { std.f64.NAN }
+}
+
+/// At which part of an edge the field passes through the level.
+fn Picture.crossing(p: Picture, t: Tracing, column: u64, row: u64, down: bool) -> f64 {
+    let (one, other) = (p.along(column, row, down, 0), p.along(column, row, down, 1))
+    let ratio = other / one
+    // Up to that factor a straight line is right to a tenth of the way, even for an exponential.
+    if ratio > 0.5 && ratio < 2.0 { return (t.level - one) / (other - one) }
+    if t.level != 0.0 || (other - one).abs() >= power(-1000) {
+        let (before, after) = (p.along(column, row, down, -1), p.along(column, row, down, 2))
+        // From the larger value to the smaller one.
+        return if one.abs() < other.abs() { 1.0 - steep_crossing(after, other, one, before, t.level) } else { steep_crossing(before, one, other, after, t.level) }
+    }
+    // Next to the smallest double only the signs are right.
+    let (from, to) = (0.0f64, 1.0f64)
+    for _ in 0..6u64 {
+        let middle = (from + to) / 2.0
+        let (x, y) = (p.xs[column], p.ys[row])
+        if down { y += (p.ys[row + 1] - y) * middle } else { x += (p.xs[column + 1] - x) * middle }
+        if t.is_reached_by(p.field.row([x], y)[0]) == t.is_reached_by(one) { from = middle } else { to = middle }
+    }
+    (from + to) / 2.0
+}
+
+/// The same where the values change by more than a factor of 2 from one place to the next, or change their sign. A straight line through
+/// `one` and `other` can miss the spot by nearly a pixel there, as in bell curves seen from far away. Such a field is close to a sum of two
+/// exponentials, and so is a straight line. So this is the curve of that kind that goes through the values before and after as well. If
+/// its two factors from place to place have the sum s and the product p, then F(t + 1) = s F(t) - p F(t - 1). Over half the way the
+/// factors are the square roots, and that gives the value in the middle.
+fn steep_crossing(before: f64, one: f64, other: f64, after: f64, level: f64) -> f64 {
+    // Relative to the largest value, so that no product leaves the range of doubles.
+    let (before, after, target) = (before / one, after / one, level / one)
+    let (start, end) = (1.0f64, other / one)
+    let product = (after - end * end) / (before * end - 1.0)
+    let sum = end + product * before
+    let square = sum + 2.0 * product.sqrt()
+    if !(square > 0.0 && square < std.f64.INFINITY) {
+        // There is no such curve, or a value is missing. One with two equal factors goes through three values, and a straight line has two
+        // factors of 1.
+        let factor = if before > 1.0 { (1.0 + root_or_zero(1.0 - before * end)) / before } else { end + root_or_zero(end * end - after) }
+        if !(factor > 0.0) { factor = 1.0 }
+        product = factor * factor
+        sum = 2.0 * factor
+    }
+    let (part, step) = (0.0f64, 1.0f64)
+    for _ in 0..16u64 {
+        product = product.sqrt()
+        sum = (sum + 2.0 * product).sqrt()
+        step /= 2.0
+        let middle = (end + product * start) / sum
+        if middle >= target { start = middle; part += step } else { end = middle }
+    }
+    part += step * (start - target) / (start - end)
+    if part.is_nan() { 0.5 } else { part }
+}
+
+/// The square root, 0 for a number below 0, and no number for none.
+fn root_or_zero(square: f64) -> f64 { if square < 0.0 { 0.0 } else { square.sqrt() } }

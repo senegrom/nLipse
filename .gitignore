@@ -1,11 +1,2 @@
-/target/
-/benchmarks/target/
-/nLipse.jar
-*.class
-*.log
-.settings/
-.classpath
-.project
-.idea/
-*.iml
-.DS_Store
+.blood/
+*.exe

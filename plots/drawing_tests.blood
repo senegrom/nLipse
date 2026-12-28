@@ -1,0 +1,89 @@
+/// A plot in pixels and as a vector file, at places where anybody can say what has to be there.
+namespace nlipse.drawing_tests
+
+/// The distance from 0 in 201 by 101 pixels, ten to a unit, with the curves of 2.5, 5 and 7.5.
+fn plot(look: nlipse.Look) -> nlipse.Plot needs { std.tasks.Tasks } {
+    let field = nlipse.Field.new(.Sum, [nlipse.Focus { x: 0.0, y: 0.0, weight: 1.0 }], 1.0)
+    let picture = nlipse.Picture.in_frame(field, nlipse.Sight.Region { view: nlipse.View { left: -10.0, right: 10.0, bottom: -5.0, top: 5.0 } }.frame(201, 101))
+    let extent = picture.extent(false)
+    nlipse.Plot.of(move picture, extent, (2.5, 7.5), 3, false, look)
+}
+
+fn colour_at(c: nlipse.Canvas, x: u64, y: u64) -> str {
+    let i = 4 * (y * c.width + x)
+    nlipse.Colour { red: c.pixels[i], green: c.pixels[i + 1], blue: c.pixels[i + 2] }.name()
+}
+
+/// What is not as it should be.
+fn wrong_in(c: nlipse.Canvas, places: Vec<(str, u64, u64, str)>) -> str {
+    std.text.join(["$what at $x $y is ${colour_at(c, x, y)}" for (what, x, y, colour) in places if colour_at(c, x, y) != colour], ", ")
+}
+
+test "curves, axes, marks, shades and the list of levels have their places and their colours" {
+    provide { std.tasks.PoolTasks } {
+        let plain = nlipse.Look { shaded: false, extremes: true, legend: true, selected: .None, scale: 1.0 }
+        assert wrong_in(plot(plain).canvas(), [
+            ("nothing", 30u64, 30u64, "#ffffff"), ("the frame", 0, 30, "#000000"), ("an axis", 30, 50, "#7d7d7d"), ("the other axis", 100, 5, "#7d7d7d")
+            ("the lowest level", 80, 35, "#1c22b8"), ("beside it", 79, 34, "#ffffff"), ("the middle one", 60, 20, "#1fb81c"), ("the highest one", 40, 5, "#b81c1c"), ("a curve over an axis", 75, 50, "#1c22b8")
+            ("the least value", 100, 50, "#d22d2d"), ("the largest one", 1, 1, "#0fafbe")
+            ("the edge of the list", 123, 40, "#7d7d7d"), ("its first level", 139, 22, "#b81c1c"), ("its last one", 139, 56, "#1c22b8"), ("the 7 of 7.500", 156, 18, "#000000"), ("the 2 of 2.500", 156, 61, "#000000")
+        ]) == ""
+        let bare = nlipse.Look { extremes: false, legend: false, ..plain }
+        assert colour_at(plot(bare).canvas(), 100, 50) == "#235ad2"
+        assert wrong_in(plot(nlipse.Look { shaded: true, selected: .Some(0), ..bare }).canvas(), [("the selected focus", 100, 50, "#f59114"), ("the ring around it", 105, 50, "#ffffff"), ("nearly the largest value", 199, 99, "#036603")]) == ""
+        assert wrong_in(plot(plain).canvas(false), [("no frame", 0u64, 30u64, "#ffffff"), ("no list", 139, 22, "#ffffff")]) == ""
+        // What is above the middle is the same below it, where another processor has drawn it.
+        let wide = plot(nlipse.Look { scale: 4.0, ..bare }).canvas()
+        assert wrong_in(wide, [("the top of a curve", 100u64, 23u64, "#1c22b8"), ("the ring around a focus", 100, 33, "#ffffff")]) == ""
+        for y in 0..50u64 { assert wide.pixels[804 * y..804 * (y + 1)] == wide.pixels[804 * (100 - y)..804 * (101 - y)] }
+        // At 200 percent the curves are twice as wide, and the axes still sharp.
+        let large = plot(nlipse.Look { scale: 2.0, ..bare }).canvas()
+        assert [colour_at(large, x, 5) for x in 98..103u64] == ["#ffffff", "#ffffff", "#7d7d7d", "#ffffff", "#ffffff"] && colour_at(large, 79, 34) != "#ffffff"
+    }
+}
+
+test "the signs of numbers can be read" {
+    let c = nlipse.Strip { width: 100, top: 0, height: 11, pixels: Vec.filled(4400, 255), covered: Vec.filled(1100, 0.0) }
+    c.trace(nlipse.lettering("0123456789e+-.", 1.0, 1.0, 1.0), nlipse.BLACK, 1.1)
+    let rows = [std.text.join([if c.pixels[4 * (y * 100 + x)] < 128 { "#" } else { " " } for x in 0..100u64], "").trim_end() for y in 0..11u64]
+    assert rows == [
+        "",
+        "  ###     #     ###    ###      #   #####    ##   #####   ###    ###",
+        " ## ##   ##    #   #  #   #    ##   #       #  #      #  #   #  #   #",
+        " #   #  # #    #   #      #    ##   #      #         #   #   #  #   #",
+        " #   #    #        #      #   ###   #      #         #   #   #  #   #           #",
+        " #   #    #       #    ###    # #   ####   ####      #    ###   #   #   ###     #",
+        " #   #    #       #       #  ## #       #  #   #    #    #   #   ####  #   #  #####  #####",
+        " #   #    #      #        #  #####      #  #   #    #    #   #      #  #####    #",
+        " #   #    #     #         #     #       #  #   #    #    #   #      #  #        #",
+        " ## ##    #     #     #   #     #   #   #  #   #   #     #   #  #  #   #   #                 #",
+        "  ###     #    #####   ###      #    ###    ###    #      ###    ##     ###                  #"
+    ]
+}
+
+test "a picture of three by three places as a vector file" {
+    provide { std.tasks.PoolTasks } {
+        let foci: Vec<nlipse.Focus> = [nlipse.Focus { x: 0.0, y: 0.0, weight: 1.0 }]
+        let picture = nlipse.Picture.in_frame(nlipse.Field.new(.Sum, foci, 1.0), nlipse.Sight.Region { view: nlipse.View { left: -1.0, right: 1.0, bottom: -1.0, top: 1.0 } }.frame(3, 3))
+        let extent = picture.extent(false)
+        // At this scale three pixels have room for the list of levels. The highest level has no curve, so it is not in the list.
+        let p = nlipse.Plot.of(move picture, extent, (0.4, 2.0), 3, false, nlipse.Look { shaded: true, extremes: true, legend: true, selected: .Some(0), scale: 0.02 })
+        let right = provide { std.sys.SystemFs } { std.sys.Fs.read_text("reference/three.svg")? }
+        assert p.svg(nlipse.Setup { family: .Hyperbola, foci, ..nlipse.Setup.first() }) == right
+        // Levels near each other are told apart, and their distance can be seen to a tenth.
+        assert nlipse.Plot.of(move p.picture, p.extent, (1.2, 1.205), 2, false, p.look).digits == 5
+    }
+}
+
+test "the list has every level if there are up to twenty, and else some of them with the first and the last" {
+    provide { std.tasks.PoolTasks } {
+        let field = nlipse.Field.new(.Sum, [nlipse.Focus { x: 0.0, y: 0.0, weight: 1.0 }], 1.0)
+        for (count, rows) in [(13u64, 13u64), (200, 20)] {
+            let picture = nlipse.Picture.in_frame(field, nlipse.Sight.Region { view: nlipse.View { left: -10.0, right: 10.0, bottom: -5.0, top: 5.0 } }.frame(201, 101))
+            let extent = picture.extent(false)
+            let p = nlipse.Plot.of(move picture, extent, (1.0, 9.0), count, false, nlipse.Look { shaded: false, extremes: false, legend: true, selected: .None, scale: 0.2 })
+            let .Some(l) = p.legend() else { assert false; return }
+            assert l.rows.len() == rows && l.rows[0].0 == count - 1 && l.rows[rows - 1].0 == 0
+        }
+    }
+}

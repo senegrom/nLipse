@@ -1,0 +1,230 @@
+/// The values for pictures against the exact ones: no value may be further off than its bound says.
+namespace nlipse.field_tests
+
+/// A number from -1 to 1.
+fn unit(mut rng: std.rand.Rng) -> f64 { rng.below(1u64 << 53).to_f64() / nlipse.power(52) - 1.0 }
+
+/// A number of either sign, between two powers of two.
+fn sized(mut rng: std.rand.Rng, low: i64, high: i64) -> f64 {
+    (1.5 + 0.5 * unit(mut rng)) * nlipse.power(low + rng.below((high - low).to_u64()).to_i64()) * (if rng.below(2) == 0 { 1.0 } else { -1.0 })
+}
+
+/// 1 two times out of three, or else a power of two between those of `-most` and `most`.
+fn some_scale(mut rng: std.rand.Rng, most: i64) -> f64 { if rng.below(3) > 0 { 1.0 } else { nlipse.power(rng.below(2 * most.to_u64()).to_i64() - most) } }
+
+/// Foci of one of seven kinds, some of them very large or very small altogether, or their weights.
+fn some_foci(mut rng: std.rand.Rng) -> Vec<nlipse.Focus> {
+    let (kind, foci) = (rng.below(8), Vec.new<nlipse.Focus>())
+    let (scale, load) = (some_scale(mut rng, 550), some_scale(mut rng, 1000))
+    for _ in 0..1 + rng.below(if rng.below(8) == 0 { 40 } else { 6 }) {
+        let (x, y, weight) = (5.0 * unit(mut rng), 5.0 * unit(mut rng), 3.0 * unit(mut rng) * load)
+        match kind {
+            // Whole numbers: often two foci share a place, or two distances are equal, and cancel.
+            0 => { x = x.round(); y = y.round(); weight = (weight / load).round() * load }
+            1 => { x = x.round(); y = y.round() }
+            // Two foci that nearly cancel, very near each other.
+            2 => foci.push(nlipse.Focus { x: (x + sized(mut rng, -45, 0)) * scale, y: y * scale, weight: -weight * (1.0 + (if rng.below(2) == 0 { 0.0 } else { sized(mut rng, -50, -1) })) })
+            // Far from the origin, where neighbouring doubles are far apart.
+            3 => { x += 1e8; y -= 1e9 }
+            // Weights of every size.
+            4 => weight = sized(mut rng, -1070, 1020)
+            // Equal weights: half-way between two foci their distances differ in the last digits only.
+            5 => weight = load
+            _ => ()
+        }
+        foci.push(nlipse.Focus { x: x * scale, y: y * scale, weight })
+    }
+    foci
+}
+
+/// A parameter for a field of that size.
+fn some_parameter(family: nlipse.Family, size: f64, mut rng: std.rand.Rng) -> f64 {
+    let any = [1.0f64, 2.0, 2.05 + 2.0 * unit(mut rng), sized(mut rng, -30, 30), sized(mut rng, -1000, 1000), size * sized(mut rng, -3, 4), size * sized(mut rng, 0, 120)][rng.below(7)]
+    if family == .PowerMean { [any, any, 0.0, 1e-9, std.f64.INFINITY, -std.f64.INFINITY][rng.below(6)] } else { std.f64.clamp(any.abs(), 1e-300, 1e300) }
+}
+
+/// What is wrong at a place, if anything is.
+fn wrong_at(f: nlipse.Field, x: f64, y: f64) -> Option<str> {
+    let (right, room) = (f.value(x, y), nlipse.Room { numbers: [], pairs: [] })
+    // Where a rule says what the value is, no bound has to hold.
+    if f.steady is .None && f.at_focus(x, y) is .None {
+        for (kind, found) in [("doubles", f.rough(x, y, mut room)), ("pairs", f.fine(x, y, mut room))] {
+            // Below 1e-300 only the sign counts, and only if the value would be shown.
+            if !(found.error < std.f64.INFINITY) || found.value == right && right.abs() >= 1e-300 || right.abs() < 1e-300 && (!found.holds() || nlipse.against.looks_like(found.value, right)) { continue }
+            // `right` is rounded itself.
+            if !((found.value - right).abs() <= found.error * 1.0001 + right.abs() * nlipse.STEP) { return .Some("$kind: ${found.value} within ${found.error}, right is $right") }
+        }
+    }
+    let seen = f.row([x], y)[0]
+    if nlipse.against.looks_like(seen, right) { .None } else { .Some("seen as $seen, right is $right") }
+}
+
+test "no value is further off than its bound says" (seed: u64) {
+    let (rng, wrong) = (std.rand.seeded(seed), Vec.new<str>())
+    for _ in 0..4u64 {
+        for (name, family) in nlipse.FAMILIES {
+            let foci = some_foci(mut rng)
+            let (a, b) = (foci[rng.below(foci.len())], foci[rng.below(foci.len())])
+            let size = std.f64.max((a.x - b.x).abs() + (a.y - b.y).abs(), a.x.abs() * 1e-6)
+            let f = nlipse.Field.new(family, foci, some_parameter(family, size, mut rng))
+            // At a focus, at the corner between two, half-way between them, and anywhere in the picture.
+            let places: Vec<(f64, f64)> = [(a.x, a.y), (a.x, b.y), (a.x / 2.0 + b.x / 2.0, a.y / 2.0 + b.y / 2.0)]
+            size *= [0.3f64, 3.0, 100.0, 1e9][rng.below(4)]
+            for _ in 0..3u64 { places.push((a.x + size * unit(mut rng), a.y + size * unit(mut rng))) }
+            // From one side of a zero line to the other, as near to it as doubles get.
+            let (from, to, y) = (a.x + size * unit(mut rng), a.x + size * unit(mut rng), a.y + size * unit(mut rng))
+            if f.row([from], y)[0] < 0.0 && f.row([to], y)[0] > 0.0 {
+                for _ in 0..70u64 {
+                    let middle = from / 2.0 + to / 2.0
+                    if f.row([middle], y)[0] < 0.0 { from = middle } else { to = middle }
+                }
+                places.push((from, y))
+                places.push((to, y))
+            }
+            for (x, y) in places { if wrong_at(f, x, y) is .Some(what) { wrong.push("$name at $x $y of ${foci.len()}: $what") } }
+        }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+fn at(x: f64, weight: f64) -> nlipse.Focus { nlipse.Focus { x, y: 0.0, weight } }
+
+/// The values at 0, 1 and 3, rounded, since a picture does not have them to the last digit.
+fn row_of(family: nlipse.Family, foci: Vec<nlipse.Focus>) -> str {
+    std.text.join(["${(v * 1e6).round() / 1e6}" for v in nlipse.Field.new(family, foci, 1.0).row([0.0, 1.0, 3.0], 0.0)], " ")
+}
+
+test "foci that cancel are gone, but in their place there may be no value" {
+    let gone: Vec<nlipse.Focus> = [at(1.0, 2.0), at(1.0, -2.0)]
+    assert row_of(.Sum, gone) == "0.0 0.0 0.0" && row_of(.Gaussian, gone) == "0.0 0.0 0.0"
+    assert row_of(.Potential, gone) == "0.0 NaN 0.0" && row_of(.Cassini, gone) == "1.0 NaN 1.0"
+    let left: Vec<nlipse.Focus> = [at(1.0, 2.0), at(3.0, 1.0), at(1.0, -2.0)]
+    assert row_of(.Cassini, left) == "3.0 NaN 0.0" && row_of(.Potential, [at(0.0, 1.0), at(3.0, -1.0)]) == "inf 0.5 -inf"
+}
+
+test "a field without foci that count is the same everywhere" {
+    for (name, family) in nlipse.FAMILIES {
+        let row = row_of(family, [at(1.0, 0.0), at(3.0, 0.0)])
+        assert "$name $row" == (if family == .Cassini { "$name 1.0 1.0 1.0" } else { "$name 0.0 0.0 0.0" })
+    }
+    assert row_of(.Range, [at(1.0, 2.0), at(1.0, -2.0)]) == "0.0 0.0 0.0" && row_of(.Hyperbola, [at(1.0, 2.0)]) == "0.0 0.0 0.0"
+}
+
+test "many foci at nearly the same distance, and a temperature as small as the difference" {
+    // The sum of a thousand such numbers is off by more than forty temperatures.
+    for last in [255.0f64, 257.0] {
+        let far = 1.0 + last * std.f64.EPSILON
+        let foci: Vec<nlipse.Focus> = [at(1.0, if i == 0 { far + std.f64.EPSILON } else { far }) for i in 0..1000u64]
+        for family in [nlipse.Family.SmoothNearest, nlipse.Family.SmoothFarthest] {
+            assert (wrong_at(nlipse.Field.new(family, foci, 2.0 * std.f64.EPSILON), 0.0, 0.0) ?? "right") == "right"
+        }
+    }
+}
+
+test "distances on both sides of the smallest that doubles are trusted with" {
+    let foci: Vec<nlipse.Focus> = [at(1.0, 0.9997e-280), at(1.0, 1.00005e-280)]
+    for temperature in [1e-283f64, 1e-280, 1.0] {
+        for family in [nlipse.Family.SmoothNearest, nlipse.Family.SmoothFarthest] {
+            assert (wrong_at(nlipse.Field.new(family, foci, temperature), 0.0, 0.0) ?? "right") == "right"
+        }
+    }
+}
+
+test "a power mean of distances whose quotient is no double" {
+    let foci: Vec<nlipse.Focus> = [at(1.0, 1e-160), at(1.0, 1e160)]
+    for power in [0.01f64, -0.01, 1e-3, -1e-3, 1e-30, 0.0] { assert (wrong_at(nlipse.Field.new(.PowerMean, foci, power), 0.0, 0.0) ?? "right") == "right" }
+}
+
+test "a bound holds where every step is off by as much as it can be" {
+    // After 1 come 999 foci that each add a little less than half its last digit, and so nothing.
+    for (family, width) in [(nlipse.Family.Sum, 1.0f64), (.Potential, 1.0), (.Gaussian, 1e20)] {
+        let foci: Vec<nlipse.Focus> = [at(1.0, 1.0)]
+        for i in 1..1000u64 {
+            let far = 1.0 + i.to_f64() / 1024.0
+            foci.push(at(far, 1.1e-16 * (if family == .Sum { 1.0 / far } else if family == .Potential { far } else { 1.0 })))
+        }
+        assert (wrong_at(nlipse.Field.new(family, foci, width), 0.0, 0.0) ?? "right") == "right"
+    }
+    // The square of this distance is off by 4 steps. It is near 1, so its logarithm is small, but the weight is large.
+    let one = nlipse.Focus { x: std.f64.from_bits(0xbfefffffe59c803b), y: std.f64.from_bits(0x3fa0000052ffffff), weight: std.f64.from_bits(0x4202b36b2d338aef) }
+    assert (wrong_at(nlipse.Field.new(.Cassini, [one], 1.0), std.f64.from_bits(0xc00000000146df09), std.f64.from_bits(0x3f9ffffff0fb0ccb)) ?? "right") == "right"
+}
+
+fn focus(x: f64, y: f64, weight: f64) -> nlipse.Focus { nlipse.Focus { x, y, weight } }
+
+test "where doubles run out" {
+    let e = std.f64.E
+    let tiny: Vec<nlipse.Focus> = [focus(-8.0, -3.0, 7.0), focus(4.0, -2.0, -18.0), focus(-1.0, 6.0, 22.0), focus(9.0, 8.0, -4.0), focus(1.0, -6.0, 40.0), focus(1.0, -7.0, -23.0), focus(2.0, -7.0, -20.0), focus(-8.0, 8.0, -4.0)]
+    for f in mut tiny { f.weight *= 5e-324 }
+    let cases: Vec<(str, nlipse.Family, f64, Vec<nlipse.Focus>, f64, f64)> = [
+        ("nearly the largest double", .Cassini, 1.0, [at(e, 709.75)], 0.0, 0.0)
+        ("one of the smallest doubles", .Cassini, 1.0, [at(e, -744.0)], 0.0, 0.0)
+        ("nearly the smallest value that needs its digits", .Cassini, 1.0, [at(0.0, -690.5)], e, 0.0)
+        ("1e-295", .Gaussian, 1.0, [at(36.86, 1.0)], 0.0, 0.0)
+        ("curves that are nothing in doubles: the nearest one tells the sign", .Gaussian, 0.01, [at(-1.0, -1.0), at(2.0, 3.0)], 0.0, 0.0)
+        ("a few of the smallest doubles, whose sum is less than nothing by a tenth of one", .Sum, 1.0, [at(0.5, 1.5e-323), at(0.8, -1e-323)], 0.0, 0.0)
+        ("a square that has only a few digits", .Potential, 1.0, [at(1e-160, 1.0)], 0.0, 0.0)
+        ("two such squares", .Hyperbola, 1.0, [at(1e-160, 1.0), at(3e-160, 1.0)], 0.0, 0.0)
+        ("one distance 1e400 times the other", .PowerMean, -0.001, [at(1.0, 1e-200), at(2.0, 1e200)], 0.0, 0.0)
+        ("the same with a positive power", .PowerMean, 0.001, [at(1.0, 1e-200), focus(0.0, 1.0, 1e200)], 0.0, 0.0)
+        ("a width whose square is too large", .Gaussian, 1e200, [at(1.0, 1.0)], 0.0, 0.0)
+        ("a width whose square is too small", .Gaussian, 1e-200, [at(1.0, -1.0)], 0.0, 0.0)
+        ("a far curve that is nothing until its weight comes in", .Gaussian, 1.0, [at(0.5, 1e-100), at(40.0, 1e300)], 0.0, 0.0)
+        ("a light and a heavy focus", .Gaussian, 1.0, [at(0.0, 1e-30), at(38.7, -1e300)], 0.0, 0.5)
+        ("tiny distances", .Gaussian, 1e-125, [at(1e-160, 1.0), at(3e-160, -1.0)], 0.0, 0.0)
+        ("tiny distances from narrow curves", .Gaussian, 1e-127, [focus(2e-154, 6e-154, 8.0), focus(-9e-154, -5e-154, -8.0)], -9e-154, 6e-154)
+        ("a very wide curve of a huge weight", .Gaussian, 9e129, [at(1e-30, 1e300), at(3e-30, -1e300)], 0.0, 0.0)
+        ("tiny exponents", .Gaussian, 1e104, [focus(7e-57, 1e-57, 8e231), focus(-4e-57, -1e-57, 7e231), focus(4e-57, 1e-57, -1.5e232)], -7e-57, -3e-57)
+        ("tiny weights", .Gaussian, 47.0, tiny.clone(), -7.0, -2.5)
+        ("an exponent that is the difference of two numbers 1e33 times as large", .Gaussian, 1e-16, [focus(0.7, 7.4, 1.0), focus(-7.4, 0.7, -2.0)], 0.0, 0.0)
+        ("weights that are no double together, beside a zero line", .Gaussian, 1.0, [at(0.0, 1.1), focus(0.5, 0.1, -0.95), focus(0.3, -0.2, 0.0123)], 0.5676565666178981, 0.05)
+        ("a value just above 1e-300", .Gaussian, 0.10942349229299503, [focus(1.2439863834254525, -0.37733754444019507, 1.0), focus(1.8441063154788726, 1.6675993435561294, -1.0)], 5.125674634616708, -0.40595607322366795)
+        ("tiny weights of a potential, beside a zero line", .Potential, 1.0, [at(0.0, 1.1e-310), focus(1.3e-65, 2e-66, -0.9e-310)], 6.914652501091534e-66, 3e-66)
+        ("even smaller ones", .Potential, 1.0, [focus(-6e-116, 8e-116, 4e-315), focus(-2e-116, 3e-116, -6e-315)], -1.6273895662367914e-115, 9e-116)
+        ("products among the smallest doubles", .Sum, 1.0, [at(0.0, 1.0), at(1e-190, -1.0)], 3e-130, 4e-130)
+        ("a quotient among them, before a large weight comes in", .Sum, 1.0, [at(0.0, 1e300), at(1e-320, -1e300)], 3e9, 4e9)
+        ("the same in a potential", .Potential, 1.0, [at(0.0, 1e300), at(1e-200, -1e300)], 1e60, 0.0)
+        ("a power that is nearly 0", .PowerMean, 1e-13, [at(0.1, 1.0), at(20.0, 1.0)], 0.0, 0.0)
+        ("a distance too small for a double, which still counts for a small power", .PowerMean, 0.01, [at(0.4, 5e-324), at(1.0, 1.0)], 0.0, 0.0)
+        ("and for a larger one, beside another tiny distance", .PowerMean, 0.25, [at(0.4, 5e-324), at(1.0, 1e-270)], 0.0, 0.0)
+    ]
+    let wrong: Vec<str> = []
+    for (name, family, parameter, foci, x, y) in cases { if wrong_at(nlipse.Field.new(family, foci, parameter), x, y) is .Some(what) { wrong.push("$name: $what") } }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "foci in one place that cancel are gone in whatever order they come" {
+    // Two pairs of opposites, and four of which no two are opposite.
+    for weights in [[0.1f64, 0.7, -0.1, -0.7], [0.2, 2.0, -0.2, -2.0], [1.0, 8.673617379884035e-19, -0.9999999999999999, -1.1188966420050406e-16]] {
+        assert nlipse.Field.new(.Sum, [at(1.0, w) for w in weights], 1.0).steady is .Some(_)
+    }
+}
+
+test "what is read under the mouse is right in every digit that is shown" {
+    // Half-way between two numbers of 14 digits, but for the last bits.
+    let f = nlipse.Field.new(.Median, [focus(-1.0825186931990107, -0.2953112931250266, 0.8907716946831856), focus(-0.002241303393529792, 2.992610546988117, 0.7908821530558461), focus(-0.9316753664928565, -0.38674586897284335, 1.30814426739978)], 1.0)
+    let (x, y) = (-2.550936353548937f64, -2.36918568479077f64)
+    assert nlipse.written(f.reading(x, y, 14), 14) == nlipse.written(f.value(x, y), 14)
+}
+
+test "ordinary pictures need exact numbers almost nowhere" {
+    let foci: Vec<nlipse.Focus> = [at(-3.0, 1.0), at(3.0, 1.0), focus(0.0, 4.0, -1.5)]
+    for (name, family) in nlipse.FAMILIES {
+        for (parameter, unit) in [(1.0f64, 0.1f64), (3.0, 0.1), (0.1, 0.1), (100.0, 0.1), (1.0, 1000.0)] {
+            let places = [(i.to_f64() - 50.0) * unit for i in 0..100u64]
+            assert "$name $parameter $unit ${nlipse.Field.new(family, foci, parameter).harder(places, places).1 < 10}" == "$name $parameter $unit true"
+        }
+    }
+    assert nlipse.Field.new(.PowerMean, foci, 0.0).harder([0.3, 1.7], [0.6, 2.9]) == (0, 0)
+    // In the places of the foci, where the right value lies half-way between two doubles.
+    assert nlipse.Field.new(.PowerMean, [at(0.2, 1.0), at(1.1, 1.0)], 0.5).harder([0.2, 1.1], [0.0]) == (0, 0)
+    // Far away from foci whose weights cancel.
+    let ring = [nlipse.Focus { x: (i.to_f64() * 0.5235987755982988).cos() * 2.0, y: (i.to_f64() * 0.5235987755982988).sin() * 2.0, weight: if i % 2 == 0 { 1.0 } else { -1.0 } } for i in 0..12u64]
+    for family in [nlipse.Family.Sum, .Potential] { assert nlipse.Field.new(family, ring, 1.0).harder([1.1e9, 2.3e9, -3.7e9], [0.4e9, -1.9e9]).1 == 0 }
+}
+
+test "distances in a slanting line that cancel are gone" {
+    // The places (1, 1), (2, 2) and (3, 3) seen from 0: root 2 less twice root 8 and root 18.
+    let roots: Vec<nlipse.Root> = [nlipse.Root { minus: under_zero, over: nlipse.Exact.of(over), under: nlipse.Exact.of(1.0) } for (under_zero, over) in [(false, 2.0f64), (true, 32.0), (false, 18.0)]]
+    assert nlipse.gathered(roots).is_empty()
+}

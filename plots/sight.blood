@@ -1,0 +1,64 @@
+/// Which part of the plane is asked for, and what a picture of some size shows of it.
+namespace nlipse
+
+pub enum Sight {
+    /// At least this region, as large as the picture allows, with the same scale across and up.
+    Region { view: View }
+    /// Where the user moved or zoomed to: the place in the middle, and how far it is from one pixel to the next.
+    Chosen { x: Pair, y: Pair, step: f64 }
+}
+
+/// What a picture shows. The places are those of the middles of its pixels, which are numbered from the top left.
+@derive(Copy, Eq)
+pub struct Frame { x: Pair, y: Pair, pub step: f64, pub width: u64, pub height: u64 }
+
+pub fn Sight.frame(s: Sight, width: u64, height: u64) -> Frame {
+    match s {
+        .Region { view } => Frame {
+            x: sum_of(view.left, view.right).scaled(0.5), y: sum_of(view.bottom, view.top).scaled(0.5)
+            step: std.f64.max((view.right - view.left) / (width - 1).to_f64(), (view.top - view.bottom) / (height - 1).to_f64()), width, height
+        }
+        .Chosen { x, y, step } => Frame { x, y, step, width, height }
+    }
+}
+
+/// How many pixels to the right and up a pixel is from the middle.
+fn Frame.off(f: Frame, x: f64, y: f64) -> (f64, f64) { (x - (f.width - 1).to_f64() / 2.0, (f.height - 1).to_f64() / 2.0 - y) }
+
+/// The place of a pixel.
+pub fn Frame.place(f: Frame, x: f64, y: f64) -> (f64, f64) {
+    let (across, up) = f.off(x, y)
+    (f.x.add(product_of(across, f.step)).hi, f.y.add(product_of(up, f.step)).hi)
+}
+
+/// The pixel of a place.
+pub fn Frame.pixel(f: Frame, x: f64, y: f64) -> (f64, f64) {
+    ((single(x).sub(f.x).hi / f.step) + (f.width - 1).to_f64() / 2.0, (f.height - 1).to_f64() / 2.0 - (single(y).sub(f.y).hi / f.step))
+}
+
+pub fn Frame.view(f: Frame) -> View {
+    let ((left, top), (right, bottom)) = (f.place(0.0, 0.0), f.place((f.width - 1).to_f64(), (f.height - 1).to_f64()))
+    View { left, right, bottom, top }
+}
+
+/// The places of all columns and of all rows.
+pub fn Frame.places(f: Frame) -> (Vec<f64>, Vec<f64>) { ([f.place(i.to_f64(), 0.0).0 for i in 0..f.width], [f.place(0.0, i.to_f64()).1 for i in 0..f.height]) }
+
+/// The view after it was moved by so many pixels, together with the plane.
+pub fn Frame.moved(f: Frame, dx: f64, dy: f64) -> Sight { Sight.Chosen { x: f.x.sub(product_of(dx, f.step)), y: f.y.add(product_of(dy, f.step)), step: f.step } }
+
+/// How many pixels to the right and down a picture in this frame has to be moved to lie right in another one. Nothing if the scales differ.
+pub fn Frame.way_to(f: Frame, to: Frame) -> (f64, f64) {
+    if f.step == to.step { (f.x.sub(to.x).hi / f.step, to.y.sub(f.y).hi / f.step) } else { (0.0, 0.0) }
+}
+
+/// The view with a scale changed by a factor, around the place of a pixel, which stays where it is. Nothing if two pixels would get the same
+/// place, or beyond 1e20: there is nothing to see there, and pictures would take seconds.
+pub fn Frame.zoomed(f: Frame, x: f64, y: f64, factor: f64) -> Option<Sight> {
+    let (across, up) = f.off(x, y)
+    let step = f.step * factor
+    let v = f.view()
+    let far = std.f64.max(std.f64.max(v.left.abs(), v.right.abs()), std.f64.max(v.bottom.abs(), v.top.abs()))
+    if factor < 1.0 && step < far * std.f64.EPSILON || factor > 1.0 && far * factor > 1e20 { return .None }
+    .Some(Sight.Chosen { x: f.x.add(product_of(across, f.step - step)), y: f.y.add(product_of(up, f.step - step)), step })
+}

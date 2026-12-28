@@ -1,0 +1,115 @@
+/// The fields with powers and logarithms, rounded correctly.
+namespace nlipse
+
+/// The product of the distances, each to the power of its weight. The place must not be that of an active focus.
+pub fn exact_cassini(foci: Vec<Focus>, x: f64, y: f64) -> f64 {
+    let groups = grouped(pulls(foci, x, y, false))
+    // The logarithm of a distance is half that of its square.
+    refined(false) { bits =>
+        let sum = Ball.number(0)
+        for g in groups { sum = sum.add(Ball.exact(g.square).ln(bits).mul(Ball.exact(g.weight), bits), bits) }
+        sum.mul(Ball.exact(Exact.of(0.5)), bits).exp(bits)
+    }
+}
+
+/// The power mean of the weighted distances. 0 is the geometric mean, and an infinite power the largest one or the smallest.
+pub fn exact_power_mean(foci: Vec<Focus>, x: f64, y: f64, power: f64) -> f64 {
+    if std.f64.is_infinite(power) { return exact_envelope(foci, x, y, power < 0.0) }
+    let all = sizes(foci, x, y)
+    let count = all.len()
+    if power <= 0.0 && all[0].is_zero() { return 0.0 }
+    if power == 1.0 { return root_sum([root(one) for one in all], count) }
+    if power == 2.0 {
+        let sum = Exact.of(0.0)
+        for one in all { sum = sum.add(one) }
+        return root_sum([Root { minus: false, over: sum, under: Exact.of(count.to_f64()) }], 1)
+    }
+    // Equal ones are their own mean, and so are all zeros.
+    let far = all[if power > 0.0 { count - 1 } else { 0 }].clone()
+    if all[0].same(all[count - 1]) { return root_sum([root(far)], 1) }
+    if power == 0.0 {
+        return refined(false) { bits =>
+            let sum = Ball.number(0)
+            for one in all { sum = sum.add(Ball.exact(one).ln(bits), bits) }
+            sum.div(Ball.number(2 * count), bits).exp(bits)
+        }
+    }
+    // Relative to the one that counts most every power is at most 1. A tiny exponent needs as many digits more as it has zeros.
+    let p = Ball.exact(Exact.of(power))
+    let more = std.num.max(-p.top(), 0).to_u64()
+    refined(false) { bits =>
+        let work = bits + more
+        let (first, sum) = (Ball.exact(far).ln(work), Ball.number(0))
+        for one in all {
+            if one.is_zero() { continue }
+            sum = sum.add(if one.same(far) { Ball.number(1) } else { Ball.exact(one).ln(work).sub(first, work).mul(p, work).mul(Ball.exact(Exact.of(0.5)), work).exp(work) }, work)
+        }
+        let mean = sum.div(Ball.number(count), work).ln(work).div(p, work)
+        first.mul(Ball.exact(Exact.of(0.5)), work).add(mean, work).exp(work)
+    }
+}
+
+/// The smooth envelope: the smallest weighted distance, or the largest, blurred by the temperature.
+pub fn exact_smooth(foci: Vec<Focus>, x: f64, y: f64, temperature: f64, nearest: bool) -> f64 {
+    let all = sizes(foci, x, y)
+    let count = all.len()
+    let far = all[if nearest { 0 } else { count - 1 }].clone()
+    if all[0].same(all[count - 1]) { return root_sum([root(far)], 1) }
+    let tau = Ball.exact(Exact.of(temperature))
+    refined(false) { bits =>
+        let distances = [root_of(one, bits) for one in all]
+        if far_below(distances, tau, nearest, bits) is .Some(known) && settles(known) { return known }
+        let (first, sum) = (root_of(far, bits), Ball.number(0))
+        for i in 0..count {
+            sum = sum.add(if all[i].same(far) { Ball.number(1) } else {
+                (if nearest { first.sub(distances[i], bits) } else { distances[i].sub(first, bits) }).div(tau, bits).exp(bits)
+            }, bits)
+        }
+        let lean = sum.div(Ball.number(count), bits).ln(bits).mul(tau, bits)
+        if nearest { first.sub(lean, bits) } else { first.add(lean, bits) }
+    }
+}
+
+fn settles(b: Ball) -> bool { nearest(b.m.sub(b.r), b.e).to_bits() == nearest(b.m.add(b.r), b.e).to_bits() }
+
+/// The smooth envelope where all distances are tiny beside the temperature: their mean, moved by half their variance over the
+/// temperature. If no ratio is above q, that is right up to a part between 1 - q and 1 + 2q of the move. Near 1 the logarithm would
+/// need many digits for the same.
+fn far_below(distances: Vec<Ball>, tau: Ball, nearest: bool, bits: u64) -> Option<Ball> {
+    let ratio = distances.map({ d => d.top() }).fold(std.i64.MIN) { a, b => std.num.max(a, b) } - tau.top() + 2
+    if ratio > -60 { return .None }
+    let count = Ball.number(distances.len())
+    let (sum, squares) = (Ball.number(0), Ball.number(0))
+    for d in distances { sum = sum.add(d, bits) }
+    let mean = sum.div(count, bits)
+    for d in distances {
+        let off = d.sub(mean, bits)
+        squares = squares.add(off.mul(off, bits), bits)
+    }
+    let half = squares.div(count.mul(Ball.number(2), bits), bits).div(tau, bits)
+    let move_by = half.mul(Ball { m: whole(1).shl((-ratio).to_u64()), r: whole(2), e: ratio }, bits)
+    .Some(if nearest { mean.sub(move_by, bits) } else { mean.add(move_by, bits) })
+}
+
+/// The sum of the weights, each times a bell curve of the distance.
+pub fn exact_gaussian(foci: Vec<Focus>, x: f64, y: f64, sigma: f64) -> f64 {
+    let groups = grouped(pulls(foci, x, y, false))
+    if groups.is_empty() { return 0.0 }
+    let value = refined(false) { bits => bells(groups, sigma, Exact.of(0.0), bits) }
+    if value != 0.0 { return value }
+    // Too small for a double. The sign still counts, and relative to the bell of the nearest focus the sum keeps it.
+    let least = groups[0].square.clone()
+    for g in groups { if g.square.below(least) { least = g.square.clone() } }
+    let sign = refined(true) { bits =>
+        let sum = bells(groups, sigma, least, bits)
+        Ball { m: sum.m, r: sum.r, e: sum.e - 4000 }
+    }
+    sign
+}
+
+fn bells(groups: Vec<Pull>, sigma: f64, from: Exact, bits: u64) -> Ball {
+    let twice = Exact.of(sigma).mul(Exact.of(sigma)).mul(Exact.of(2.0))
+    let sum = Ball.number(0)
+    for g in groups { sum = sum.add(Ball.exact(from.sub(g.square)).div(Ball.exact(twice), bits).exp(bits).mul(Ball.exact(g.weight), bits), bits) }
+    sum
+}

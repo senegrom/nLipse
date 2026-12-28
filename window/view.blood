@@ -1,0 +1,300 @@
+/// Draws the window: the plot on the left, all controls on the right, and what there is to say below.
+namespace nlipse_window
+
+fn draw(_id: Win, s: State, mut v: ui.View<Msg>) {
+    let t = s.palette()
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(t.bg), color: .Some(t.text) }) }) { mut v =>
+        v.col("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("work", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                picture(s, mut v)
+                panel(s, mut v)
+            }
+            status(s, mut v)
+        }
+        if s.families_open { families(s, mut v) }
+        dialog(s, mut v)
+    }
+}
+
+fn State.theme(s: State) -> ui.tokens.Theme { if s.dark { .Dark } else { .Light } }
+fn State.palette(s: State) -> ui.Theme { if s.dark { ui.Theme.dark() } else { ui.Theme.light() } }
+
+/// Text in the panel that only explains.
+fn State.quiet(s: State, mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(s.palette().muted) }) }
+
+/// The plot fills what the panel leaves. Until there is a new picture, the last one stays in the middle of a window that changes its size,
+/// and moves along with a plane that is dragged.
+fn picture(s: State, mut v: ui.View<Msg>) {
+    v.stack("plot", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.row("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            if !s.image.is_none() {
+                // The whole is in the middle, so room on one side moves the picture by half of it.
+                let (size, (x, y)) = (s.image_size(), s.shift())
+                let room = ui.Insets { left: std.num.max(2.0 * x, 0.0), top: std.num.max(2.0 * y, 0.0), right: 0.0, bottom: 0.0 }
+                v.row("shifted", ui.Box { w: .Fixed { pt: size.w + 2.0 * x.abs() }, h: .Fixed { pt: size.h + 2.0 * y.abs() }, pad: room }) { mut v => v.image("image", size, s.image) }
+            }
+        }
+        // In front of the picture, for they stay where they are.
+        if s.plot is .Some(p) && p.legend() is .Some(l) { list_of_levels(p, l, mut v) }
+        v.rect("frame", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.srgb(0, 0, 0, 1.0)) }) })
+    }
+    // This belongs to the container that was closed just now.
+    v.on_input { move ev => if heard(ev.kind) { .Send(.Plot { ev: move ev }) } else { .Pass } }
+}
+
+fn list_of_levels(p: nlipse.Plot, l: nlipse.Legend, mut v: ui.View<Msg>) {
+    v.row("corner", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(8.0), justify: .End }) { mut v =>
+        let paper = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 0.92)), border_w: 1.0, border: .Some(ui.Color.srgb(125, 125, 125, 1.0)), radius: 4.0, pad: ui.Insets.xy(7.0, 6.0) })
+        v.col("list", ui.Box { w: .Hug, h: .Hug, style: paper }) { mut v =>
+            for (i, text) in l.rows {
+                v.row_ix(i, ui.Box { w: .Hug, h: .Fixed { pt: 17.0 }, gap: 6.0, align: .Center }) { mut v =>
+                    let c = nlipse.level_colour(i, p.curves.len())
+                    v.rect("line", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 2.5 }, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(c.red, c.green, c.blue, 1.0)) }) })
+                    v.text("level", text, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(ui.Color.srgb(0, 0, 0, 1.0)) }))
+                }
+            }
+        }
+    }
+}
+
+fn status(s: State, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(s.palette().surface), pad: ui.Insets.xy(EDGE, 0.0) })
+    v.row("status", ui.Box { w: .Fill, h: .Fixed { pt: STATUS }, gap: 24.0, align: .Center, style: bar }) { mut v =>
+        let quiet = s.quiet(mut v)
+        v.text("reading", s.reading(), quiet)
+        v.space()
+        v.text("notes", s.notes(), quiet)
+    }
+}
+
+fn panel(s: State, mut v: ui.View<Msg>) {
+    v.col("side", ui.Box { w: .Fixed { pt: PANEL }, h: .Fill, style: v.style(ui.Style { bg: .Some(s.palette().surface) }) }) { mut v =>
+        // Does not scroll, so that the list of families can open right below it.
+        v.col("head", ui.Box { pad: ui.Insets { left: EDGE, top: EDGE, right: EDGE, bottom: 0.0 } }) { mut v =>
+            let i = s.family_number()
+            ui.kit.button(mut v, "family", "${s.setup.family.description().name}   \u{25be}", ui.kit.ButtonStyle { fill: true }, s.theme(), .Families { open: !s.families_open })
+            v.on_key(.Down, ui.Mods {}, .Family { i: i + 1, open: false })
+            v.on_key(.Up, ui.Mods {}, .Family { i: std.u64.saturating_sub(i, 1), open: false })
+        }
+        v.row("rolling", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.scroll("panel", ui.Box { w: .Fill, h: .Fill, gap: EDGE, pad: ui.Insets { left: EDGE, top: EDGE, right: EDGE - BAR, bottom: EDGE } }) { mut v => controls(s, mut v) }
+            v.col("beside", ui.Box { w: .Fixed { pt: BAR }, h: .Fill }) { mut v =>
+                if s.rolled is .Some((height, seen, at)) {
+                    bar(s, mut v, height, seen, at)
+                    v.on_drag { ev => .Some(.Pull { at: std.num.clamp(((ev.y - ev.rect.y) / height - seen / 2.0) / (1.0 - seen), 0.0, 1.0) }) }
+                }
+            }
+        }
+    }
+}
+
+/// The controls from top to bottom. The help must be the last one, for by it the panel is measured.
+fn controls(s: State, mut v: ui.View<Msg>) {
+    let theme = s.theme()
+    about(s, mut v)
+    levels(s, mut v)
+    view_of_plane(s, mut v)
+    v.col("display", ui.Box {}) { mut v =>
+        for (label, on, msg) in [("Shades of the field", s.setup.shaded, Msg.Shaded), ("Minimum and maximum", s.setup.extremes, .Extremes), ("List of the levels", s.setup.legend, .Legend)] {
+            ui.kit.checkbox(mut v, label, label, if on { .Checked } else { .Unchecked }, msg.clone(), theme)
+        }
+    }
+    foci(s, mut v)
+    v.row("setups", ui.Box { gap: 8.0 }) { mut v =>
+        ui.kit.button(mut v, "save", "Save setup\u{2026}", ui.kit.ButtonStyle {}, theme, .Ask { what: .Save })
+        ui.kit.button(mut v, "load", "Load setup\u{2026}", ui.kit.ButtonStyle {}, theme, .Ask { what: .Load })
+        ui.kit.button(mut v, "new", "New plot", ui.kit.ButtonStyle {}, theme, .Loaded { setup: nlipse.Setup.first() })
+    }
+    v.row("exports", ui.Box { gap: 8.0 }) { mut v =>
+        ui.kit.button(mut v, "png", "Export PNG\u{2026}", ui.kit.ButtonStyle {}, theme, .Ask { what: .Png })
+        ui.kit.button(mut v, "svg", "Export SVG\u{2026}", ui.kit.ButtonStyle {}, theme, .Ask { what: .Svg })
+    }
+    v.text("help", HELP, s.quiet(mut v))
+}
+
+const HELP: str = "Blue: foci, the selected one orange.\nRed: minimum. Cyan: maximum.\nLeft button: add a focus, or move one\nRight button: remove a focus\nMiddle button: move the plane. Wheel: zoom\nArrow keys: move the selected focus\nShift and arrow keys: in small steps\nDelete: remove the selected focus"
+
+fn State.family_number(s: State) -> u64 {
+    for i in 0..nlipse.FAMILIES.len() { if nlipse.FAMILIES[i].1 == s.setup.family { return i } }
+    0
+}
+
+/// What the family is, and its parameter if it has one.
+fn about(s: State, mut v: ui.View<Msg>) {
+    let d = s.setup.family.description()
+    v.col("about", ui.Box { gap: 6.0 }) { mut v =>
+        v.text("formula", d.formula, v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM) }))
+        let quiet = s.quiet(mut v)
+        v.text("meaning", d.meaning, quiet)
+        v.text("weights", d.weights, quiet)
+        if s.setup.family.parameter() is .Some(p) {
+            v.text("parameter", p.meaning, quiet)
+            v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.label("${p.letter} =")
+                field(s, mut v, "field", p.letter, .Parameter, .Fixed { pt: 130.0 })
+            }
+        }
+    }
+}
+
+fn levels(s: State, mut v: ui.View<Msg>) {
+    let theme = s.theme()
+    v.col("levels", ui.Box { gap: 6.0 }) { mut v =>
+        let (extent, digits) = (if s.plot is .Some(p) { p.extent } else { Option<nlipse.Extent>.None }, std.num.min(s.digits() + 1, 17))
+        let (least, most) = if extent is .Some(e) { ("minimum ${nlipse.written(e.least, digits)}", "maximum ${nlipse.written(e.most, digits)}") } else { ("no values", "no values") }
+        level(s, mut v, "least", "Lowest level", least, .Least, s.levels.shown.0, { at => .Least { at } })
+        level(s, mut v, "most", "Highest level", most, .Most, s.levels.shown.1, { at => .Most { at } })
+        v.row("count", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.label("Number of levels")
+            field(s, mut v, "field", "Number of levels", .Count, .Fixed { pt: 50.0 })
+            ui.kit.checkbox(mut v, "ratios", "Constant ratio", if s.setup.in_ratios { .Checked } else { .Unchecked }, .InRatios, theme)
+        }
+        ui.kit.button(mut v, "fit", "Fit levels to the plot", ui.kit.ButtonStyle {}, theme, .Fit)
+    }
+}
+
+fn level(s: State, mut v: ui.View<Msg>, key: str, label: str, beside: str, entry: Entry, value: f64, change: |f32| -> Msg) {
+    v.col(key, ui.Box {}) { mut v =>
+        // High enough for two lines, or all below would jump whenever a number becomes too long for one.
+        v.row("line", ui.Box { h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center }) { mut v =>
+            v.text_box("label", label, .Fixed { pt: 84.0 }, .Hug, v.style(ui.Style {}))
+            field(s, mut v, "field", label, entry, .Fixed { pt: 100.0 })
+            v.text("beside", beside, s.quiet(mut v))
+        }
+        let at = s.levels.position_of(value, s.setup.in_ratios).to_f64().to_f32()
+        ui.kit.slider(mut v, "slider", label, at, ui.kit.SliderSpec { min: 0.0, max: nlipse.SLIDER_STEPS.to_f64().to_f32(), step: 1.0, width: PANEL - 2.0 * EDGE }, s.theme(), change)
+    }
+}
+
+/// The part of the plane that was asked for.
+fn view_of_plane(s: State, mut v: ui.View<Msg>) {
+    v.col("view", ui.Box { gap: 6.0 }) { mut v =>
+        for (key, label, low, high) in [("x", "x from", Entry.Left, Entry.Right), ("y", "y from", .Bottom, .Top)] {
+            v.row(key, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("label", label, .Fixed { pt: 40.0 }, .Hug, v.style(ui.Style {}))
+                field(s, mut v, "low", label, low, .Fill)
+                v.label("to")
+                field(s, mut v, "high", "$key to", high, .Fill)
+            }
+        }
+        v.row("reset", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            ui.kit.button(mut v, "button", "Reset view", ui.kit.ButtonStyle {}, s.theme(), .Reset)
+            v.text("least", "The plot shows at least this region.", s.quiet(mut v))
+        }
+    }
+}
+
+/// A place for a number: what is being typed there, or else the number in use. A refused one has a red border.
+fn field(s: State, mut v: ui.View<Msg>, key: str, label: str, entry: Entry, w: ui.Sizing, h: f32 = ROW) {
+    let (t, f, refused) = (s.palette(), ui.TextField {}, false)
+    f.set(s.text_of(entry))
+    if s.entered == .Some(entry) { f.select_all() }
+    if s.typing is .Some(one) && one.entry == entry { f.set(one.text); f.select(one.marked.0, one.marked.1); refused = !one.trouble.is_empty() }
+    let style = v.style(ui.Style {
+        pad: ui.Insets.xy(6.0, 4.0), radius: 4.0, focus_for: v.scope_id().child(key), font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        bg: .Some(t.bg), color: .Some(t.text), border_w: 1.0, border: .Some(if refused { ui.Color.srgb(220, 60, 60, 1.0) } else { t.border })
+    })
+    v.text_field(key, label, f, ui.FieldSpec { w, h: .Fixed { pt: h }, style }, { move change =>
+        let after = f.clone()
+        let _ = after.apply_change(change)
+        .Typed { entry, text: after.value.clone(), marked: (after.selection.anchor, after.selection.caret) }
+    })
+    v.on_key(.Enter, ui.Mods {}, .Entered { entry })
+    v.on_key(.Escape, ui.Mods {}, .TypingBack)
+    if entry is .Cell { row, column } {
+        v.on_key(.Up, ui.Mods {}, .Step { row: std.u64.saturating_sub(row, 1), column })
+        v.on_key(.Down, ui.Mods {}, .Step { row: row + 1, column })
+    }
+    // Only the innermost place that listens hears of the wheel, and in the table it is to roll the rows.
+    v.on_input { move ev =>
+        match ev.kind {
+            .Focus => .Send(.Entered { entry })
+            .Blur => .Send(.TypingDone)
+            .Wheel { dy, .. } => if entry is .Cell { .. } && s.setup.foci.len() > s.rows { .Send(.Roll { by: dy }) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+/// The table of foci. Only the rows in sight are there. `v.list` would do that too, but with it nothing in the window moves while its edge
+/// is dragged.
+fn foci(s: State, mut v: ui.View<Msg>) {
+    let (t, count, height) = (s.palette(), s.setup.foci.len(), ROW * s.rows.to_f64().to_f32())
+    v.col("foci", ui.Box { gap: 8.0 }) { mut v =>
+        v.col("table", ui.Box { pad: ui.Insets.all(1.0), style: v.style(ui.Style { border_w: 1.0, border: .Some(t.border), bg: .Some(t.bg), focus_for: v.scope_id().child("table") }) }) { mut v =>
+            v.row("titles", ui.Box { gap: 2.0, pad: ui.Insets { left: 38.0, top: 4.0, right: if count > s.rows { BAR } else { 0.0 }, bottom: 4.0 } }) { mut v =>
+                let quiet = s.quiet(mut v)
+                for title in ["x", "y", "Weight"] { v.text_box(title, title, .Fill, .Hug, quiet) }
+            }
+            v.row("body", ui.Box { h: .Fixed { pt: height } }) { mut v =>
+                v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v => for row in s.first_row..std.num.min(s.first_row + s.rows, count) { focus_row(s, mut v, row) } }
+                if count > s.rows {
+                    let (seen, rest) = (s.rows.to_f64() / count.to_f64(), (count - s.rows).to_f64())
+                    bar(s, mut v, height, seen.to_f32(), (s.first_row.to_f64() / rest).to_f32())
+                    v.on_drag { ev => .Some(.RollTo { row: (std.num.clamp((ev.y - ev.rect.y).to_f64() / ev.rect.h.to_f64() * count.to_f64() - s.rows.to_f64() / 2.0, 0.0, rest)).round().to_u64() }) }
+                }
+            }
+        }
+        // Not without need, for with it Tab stops at the table itself.
+        if count > s.rows { v.on_input { move ev => if ev.kind is .Wheel { dy, .. } { .Send(.Roll { by: dy }) } else { .Pass } } }
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            ui.kit.button(mut v, "add", "Add a focus", ui.kit.ButtonStyle {}, s.theme(), .Add)
+            let off = ui.kit.ButtonStyle { disabled: s.selected is .None || count < 2 }
+            ui.kit.button(mut v, "remove", "Remove", off, s.theme(), .Remove)
+            ui.kit.button(mut v, "others", "Remove others", off, s.theme(), .RemoveOthers)
+        }
+    }
+}
+
+fn focus_row(s: State, mut v: ui.View<Msg>, row: u64) {
+    let t = s.palette()
+    // Without a background of their own the others leave the ring around a cell above them whole.
+    let line = v.style(ui.Style { bg: if s.selected == .Some(row) { .Some(ui.Color.over_srgb(t.bg, ui.Color.srgb(245, 145, 20, 1.0), 0.3)) } else { .None } })
+    v.row_ix(row, ui.Box { h: .Fixed { pt: ROW }, gap: 2.0, align: .Center, style: line }) { mut v =>
+        // The package puts a text in the middle of its box only if the box is less than 2.2 times as high as the letters. So the padding takes the rest.
+        let small = v.style(ui.Style { font: ui.Font.aligned(11.0, ui.FACE_REGULAR, .Center), color: .Some(t.muted), bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 6.0), focus_for: v.scope_id().child("number") })
+        v.button_box("number", "${row + 1}", .Fixed { pt: 36.0 }, .Fill, small, .Choose { i: row })
+        for column in 0..3u64 { field(s, mut v, COLUMNS[column], ["x", "y", "Weight"][column], .Cell { row, column }, .Fill, ROW - 3.0) }
+    }
+}
+
+/// A scroll bar, for the package has none: what part of the whole is in sight, and how far it is rolled, from 0 to 1.
+fn bar(s: State, mut v: ui.View<Msg>, height: f32, seen: f32, rolled: f32) {
+    let (t, size) = (s.palette(), std.num.max(height * seen, 20.0))
+    v.col("bar", ui.Box { w: .Fixed { pt: BAR }, h: .Fixed { pt: height }, pad: ui.Insets { left: 1.0, top: (height - size) * rolled, right: 1.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(t.surface), focus_for: v.scope_id().child("bar") }) }) { mut v =>
+        v.rect("thumb", ui.Box { w: .Fill, h: .Fixed { pt: size }, style: v.style(ui.Style { bg: .Some(t.subtle), radius: 3.0 }) })
+    }
+}
+
+/// The open list of families, over everything else.
+fn families(s: State, mut v: ui.View<Msg>) {
+    let (t, chosen) = (s.palette(), s.family_number())
+    v.stack("families", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(ui.Color.clear()) }) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Families { open: false })
+        v.key(.Enter, ui.Mods {}, .Families { open: false })
+        v.key(.Down, ui.Mods {}, .Family { i: chosen + 1, open: true })
+        v.key(.Up, ui.Mods {}, .Family { i: std.u64.saturating_sub(chosen, 1), open: true })
+        v.rect("beside", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(.Families { open: false })
+        v.row("place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: EDGE + 34.0, right: EDGE, bottom: 0.0 } }) { mut v =>
+            v.space()
+            let paper = v.style(ui.Style { bg: .Some(t.bg), border_w: 1.0, border: .Some(t.border), radius: 6.0, pad: ui.Insets.all(4.0), shadow_blur: 10.0, shadow_dy: 4.0, shadow_alpha: 0.25 })
+            v.col("list", ui.Box { w: .Fixed { pt: PANEL - 2.0 * EDGE }, h: .Hug, style: paper }) { mut v =>
+                for i in 0..nlipse.FAMILIES.len() {
+                    let line = v.style(ui.Style { pad: ui.Insets.xy(8.0, 5.0), radius: 4.0, color: .Some(t.text), bg: .Some(if i == chosen { t.border } else { t.bg }), hover_bg: .Some(t.border) })
+                    let name = nlipse.FAMILIES[i].1.description().name
+                    v.button_box(name, name, .Fill, .Fixed { pt: 28.0 }, line, .Family { i, open: false })
+                    v.on_key(.Enter, ui.Mods {}, .Family { i, open: false })
+                }
+            }
+        }
+    }
+}
+
+fn dialog(s: State, mut v: ui.View<Msg>) {
+    let .Some((title, message)) = s.trouble else { return }
+    ui.kit.dialog(mut v, "dialog", true, title, s.theme(), .Understood) { mut v =>
+        v.label(message)
+        v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v => ui.kit.button(mut v, "ok", "OK", ui.kit.ButtonStyle { kind: .Primary }, s.theme(), .Understood) }
+    }
+}

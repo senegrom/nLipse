@@ -1,0 +1,117 @@
+/// Numbers with some 106 binary digits: two doubles, of which the second is what the first falls short of.
+///
+/// The steps are those of Joldes, Muller and Popescu, "Tight and rigorous error bounds for basic building blocks of double-word
+/// arithmetic" (2017), with the sharper bound of Muller and Rideau for the product (2022), and of Lefevre and others for the root (2023).
+/// How far off each is at most stands beside it, in units of FINE relative to the result. That holds while nothing gets so large or small
+/// that a double loses digits.
+namespace nlipse
+
+/// How far off one step in doubles is at most, relative to its result: half of the last digit.
+const STEP: f64 = 1.1102230246251565e-16
+
+/// The same for pairs: STEP times STEP.
+const FINE: f64 = 1.232595164407831e-32
+
+@derive(Copy, Eq)
+struct Pair { hi: f64, lo: f64 }
+
+@inline
+fn single(a: f64) -> Pair { Pair { hi: a, lo: 0.0 } }
+
+/// a + b, exactly.
+@inline
+fn sum_of(a: f64, b: f64) -> Pair {
+    let hi = a + b
+    let part = hi - a
+    Pair { hi, lo: (a - (hi - part)) + (b - part) }
+}
+
+/// a + b, exactly, if `a` is not the smaller one.
+@inline
+fn joined(a: f64, b: f64) -> Pair {
+    let hi = a + b
+    Pair { hi, lo: b - (hi - a) }
+}
+
+/// a * b, exactly.
+@inline
+fn product_of(a: f64, b: f64) -> Pair {
+    let hi = a * b
+    Pair { hi, lo: std.f64.fma(a, b, -hi) }
+}
+
+@inline
+fn Pair.neg(a: Pair) -> Pair { Pair { hi: -a.hi, lo: -a.lo } }
+
+/// Off by 3.
+@inline
+fn Pair.add(a: Pair, b: Pair) -> Pair {
+    let (s, t) = (sum_of(a.hi, b.hi), sum_of(a.lo, b.lo))
+    let v = joined(s.hi, s.lo + t.hi)
+    joined(v.hi, v.lo + t.lo)
+}
+
+@inline
+fn Pair.sub(a: Pair, b: Pair) -> Pair { a.add(b.neg()) }
+
+/// Off by 5.
+@inline
+fn Pair.mul(a: Pair, b: Pair) -> Pair {
+    let c = product_of(a.hi, b.hi)
+    joined(c.hi, c.lo + std.f64.fma(a.hi, b.lo, a.lo * b.hi))
+}
+
+/// Off by 2.
+@inline
+fn Pair.times(a: Pair, b: f64) -> Pair {
+    let c = product_of(a.hi, b)
+    joined(c.hi, std.f64.fma(a.lo, b, c.lo))
+}
+
+/// Off by 15.
+@inline
+fn Pair.div(a: Pair, b: Pair) -> Pair {
+    let first = a.hi / b.hi
+    let whole = b.times(first)
+    joined(first, ((a.hi - whole.hi) + (a.lo - whole.lo)) / b.hi)
+}
+
+/// Off by 4. The number must not be zero.
+@inline
+fn Pair.sqrt(a: Pair) -> Pair {
+    let first = a.hi.sqrt()
+    joined(first, (std.f64.fma(-first, first, a.hi) + a.lo) / (2.0 * first))
+}
+
+/// Both parts times a power of two, which is exact.
+@inline
+fn Pair.scaled(a: Pair, by: f64) -> Pair { Pair { hi: a.hi * by, lo: a.lo * by } }
+
+/// Two to the power of `n`, for an `n` from -1022 to 1023.
+@inline
+fn power(n: i64) -> f64 { std.f64.from_bits((n + 1023).to_u64() << 52) }
+
+const LN_2: Pair = Pair { hi: 0.6931471805599453, lo: 2.3190468138462996e-17 }
+
+/// 1 / n! for n from 5 down to 2.
+const PARTS: [Pair; 4] = [
+    Pair { hi: 0.008333333333333333, lo: 1.1564823173178714e-19 }, Pair { hi: 0.041666666666666664, lo: 2.3129646346357427e-18 },
+    Pair { hi: 0.16666666666666666, lo: 9.25185853854297e-18 }, Pair { hi: 0.5, lo: 0.0 },
+]
+
+/// e to the power of `a`, less 1, for an `a` up to 700. Off by 120 if `a` is no larger than 0.34 either way. Beyond that it is off by 3, and
+/// besides by 80 + 3 |a| relative to the power.
+fn Pair.expm1(a: Pair) -> Pair {
+    // From there on it is -1 in all digits.
+    if a.hi < -80.0 { return single(-1.0) }
+    // The power is 2^times times that of what is left. Of this a 512th goes into the series, and nine doublings make up for it:
+    // (1 + y)^2 - 1 = y (2 + y).
+    let times = (a.hi / LN_2.hi).round()
+    let left = a.sub(LN_2.times(times)).scaled(0.001953125)
+    // The parts from the sixth to the ninth are so small that doubles do for them.
+    let sum = single((((left.hi / 9.0 + 1.0) * left.hi / 8.0 + 1.0) * left.hi / 7.0 + 1.0) / 720.0)
+    for part in PARTS { sum = sum.mul(left).add(part) }
+    let y = sum.mul(left).add(single(1.0)).mul(left)
+    for _ in 0..9u64 { y = y.mul(y.add(single(2.0))) }
+    if times == 0.0 { y } else { y.add(single(1.0)).scaled(power(times.to_i64())).sub(single(1.0)) }
+}

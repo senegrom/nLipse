@@ -1,0 +1,75 @@
+/// What the program says about the thirteen families of curves.
+namespace nlipse
+
+pub struct Description {
+    pub name: str
+    pub formula: str
+    pub meaning: str
+    /// What the weights do.
+    pub weights: str
+}
+
+/// A letter for the parameter, what it means, and its usual value.
+pub struct Parameter { pub letter: str, pub meaning: str, pub usual: f64 }
+
+pub fn Family.description(f: Family) -> Description {
+    let sizes = "zᵢ = |wᵢ|dᵢ: the sign of a weight does not matter, and a focus of weight 0 is left out."
+    let (name, formula, meaning, weights) = match f {
+        .Sum => (
+            "n-Ellipse (sum)", "F = Σ wᵢdᵢ",
+            "The distances to all foci, each times its weight, added up. With weights of both signs the curves can be open, come in several parts or cross themselves.",
+            "A negative weight subtracts its distance, and a focus of weight 0 is left out."
+        )
+        .Cassini => (
+            "Cassini family (product)", "F = ∏ dᵢ ^ wᵢ",
+            "The distances to all foci, each to the power of its weight, multiplied. Two foci of equal weight give Cassini's ovals, and weights of 1 and −1 give circles of Apollonius.",
+            "A negative weight divides by its distance, and a focus of weight 0 is left out."
+        )
+        .Hyperbola => (
+            "n-Hyperbola (mean difference)", "F = meanᵢ<ⱼ |wᵢdᵢ − wⱼdⱼ|",
+            "How much the weighted distances differ, as a mean over all pairs of foci. Two foci of equal weight give hyperbolas.",
+            "The sign of a weight matters. A focus of weight 0 still counts, with the distance 0."
+        )
+        .Nearest => ("Nearest-focus envelope", "F = min zᵢ", "The distance to the nearest focus. A curve is the common outline of circles around all foci.", sizes)
+        .Farthest => ("Farthest-focus envelope", "F = max zᵢ", "The distance to the farthest focus. A curve is the edge of what circles around all foci have in common.", sizes)
+        .Quadratic => (
+            "Quadratic n-Ellipse (L2 norm)", "F = √Σ zᵢ²",
+            "The root of the sum of the squared distances. The curves are circles around the middle of the foci, where a larger weight counts more.", sizes
+        )
+        .Range => (
+            "Weighted-distance range", "F = max zᵢ − min zᵢ",
+            "How much farther the farthest focus is than the nearest one. It is small where all foci are about equally far away.", sizes
+        )
+        .Potential => (
+            "Inverse-distance potential", "F = Σ wᵢ / dᵢ", "The electric potential of point charges. It has no limit near a focus.",
+            "A weight is a charge. Positive and negative ones can cancel, and a focus of weight 0 is left out."
+        )
+        .PowerMean => (
+            "Generalised power mean", "Mₚ = (mean zᵢᵖ)¹⁄ᵖ",
+            "Many means in one: for p = 1 the ordinary mean of the distances, for 2 the root mean square, for 0 the geometric mean, for ∞ the farthest focus and for −∞ the nearest.", sizes
+        )
+        .Median => (
+            "Median weighted distance", "F = medianᵢ zᵢ",
+            "The distance in the middle, or the mean of the two in the middle. One focus that is very near or far changes little.", sizes
+        )
+        .SmoothNearest => ("Smooth nearest-focus envelope", "F = −τ ln(mean exp(−zᵢ/τ))", "Like the nearest focus, but the circles around the foci melt into each other.", sizes)
+        .SmoothFarthest => ("Smooth farthest-focus envelope", "F = τ ln(mean exp(zᵢ/τ))", "Like the farthest focus, but the curves have round corners.", sizes)
+        .Gaussian => (
+            "Gaussian radial-basis field", "F = Σ wᵢ exp(−dᵢ² / (2σ²))", "A bell curve over each focus, all added up. Where bells overlap, their curves join.",
+            "A weight is the height of its bell. A negative one makes a well, and a focus of weight 0 is left out."
+        )
+    }
+    Description { name, formula, meaning, weights }
+}
+
+/// Nine families have none.
+pub fn Family.parameter(f: Family) -> Option<Parameter> {
+    match f {
+        .PowerMean => .Some(Parameter { letter: "p", meaning: "Any number. For ∞ and −∞ type inf and -inf.", usual: 1.0 })
+        .SmoothNearest | .SmoothFarthest => .Some(Parameter { letter: "τ", meaning: "The smaller τ is, the sharper the corners. It must be greater than 0.", usual: 0.5 })
+        .Gaussian => .Some(Parameter { letter: "σ", meaning: "The width of the bells, greater than 0.", usual: 1.0 })
+        _ => .None
+    }
+}
+
+pub fn Family.usual_parameter(f: Family) -> f64 { if f.parameter() is .Some(p) { p.usual } else { 1.0 } }

@@ -1,0 +1,575 @@
+/// What the window shows, and what happens to it. Nothing here knows the window itself, so all of it can be tested without one.
+namespace nlipse_window
+
+@derive(Copy, Eq) enum Win { Main }
+
+// Sizes in points. A point is a pixel at 100 percent, and one and a half at 150.
+const WIDTH: f32 = 1240.0
+const HEIGHT: f32 = 820.0
+const PANEL: f32 = 340.0
+const STATUS: f32 = 26.0
+const EDGE: f32 = 12.0
+const BAR: f32 = 8.0
+const ROW: f32 = 26.0
+/// The table of foci has room for so many at least.
+const FEWEST_ROWS: u64 = 3
+
+/// What the mouse holds: a focus with the left button, or the plane with the middle one, each with how things were at the press.
+enum Hold {
+    Nothing
+    /// The place of the mouse, and that of the focus.
+    Focus { i: u64, mouse: (f64, f64), focus: (f64, f64) }
+    /// The picture, and the pixel of the mouse.
+    Plane { frame: nlipse.Frame, pixel: (f64, f64) }
+}
+
+/// A place where a number can be typed.
+@derive(Copy, Eq) enum Entry { Parameter, Count, Least, Most, Left, Right, Bottom, Top, Cell { row: u64, column: u64 } }
+
+/// What is being typed, and from where to where it is marked. It counts only once it is taken over, and if it is another text than before. If
+/// it was refused, `trouble` says why.
+struct Typing { entry: Entry, before: str, text: str, marked: (u64, u64), trouble: str }
+
+@derive(Copy, Eq) enum Ask { Save, Load, Png, Svg }
+
+/// The room for the picture: its size in real pixels, and how many of them a point has.
+@derive(Copy, Eq) struct Area { w: u64 = 0, h: u64 = 0, across: f32 = 1.0, down: f32 = 1.0 }
+
+struct State {
+    /// Its levels do not count, `levels` has them. Its view is the one that "Reset view" leads to.
+    setup: nlipse.Setup
+    levels: nlipse.Leveling
+    sight: nlipse.Sight
+    selected: Option<u64> = .None
+    hold: Hold = .Nothing
+    /// The wheel, an arrow key or a slider moved something a moment ago. While something moves the levels stay, so that the curves move with
+    /// the plane.
+    restless: bool = false
+    /// The number of the pause that is waited for. An earlier one does not count any more.
+    rests: u64 = 0
+    /// The pixel under the mouse.
+    mouse: Option<(f64, f64)> = .None
+    typing: Option<Typing> = .None
+    /// The entry that the keyboard has come to. Its number is marked, so that the first key replaces it.
+    entered: Option<Entry> = .None
+    families_open: bool = false
+    /// The first focus in sight in the table, how much of a row the wheel has turned beyond it, and how many rows there is room for.
+    first_row: u64 = 0
+    turned: f32 = 0.0
+    rows: u64 = 7
+    /// If the panel does not fit into the window: how high the part in sight is, what part of the whole that is, and how far it is rolled, from
+    /// 0 to 1.
+    rolled: Option<(f32, f32, f32)> = .None
+    /// To where its bar was dragged just now, from 0 to 1, and what had the keyboard when the panel was looked at last.
+    pulled: Option<f32> = .None
+    followed: ui.Id = ui.Id.none()
+    area: Area = Area {}
+    /// The last picture, what it shows, and how many nanoseconds it took. While the next one is made the plot may lack its values.
+    image: ui.ImageId = ui.ImageId.none()
+    plot: Option<nlipse.Plot> = .None
+    frame: Option<nlipse.Frame> = .None
+    took: u64 = 0
+    /// Whether what the picture has to show was changed since the last order.
+    stale: bool = true
+    /// Whether an order is being worked on, whether that takes long already, and the number of the last one, when it was given, and what it is to
+    /// show.
+    busy: bool = false
+    slow: bool = false
+    orders: u64 = 0
+    ordered: u64 = 0
+    making: Option<(nlipse.Frame, nlipse.Setup)> = .None
+    /// Whether the window is there already.
+    opened: bool = false
+    dark: bool = false
+    /// The title and the text of the dialog, if there is one.
+    trouble: Option<(str, str)> = .None
+    ask: Option<Ask> = .None
+    message: str = ""
+}
+
+fn State.new(setup: nlipse.Setup) -> State { State { setup: setup.clone(), levels: nlipse.Leveling.new(setup.least, setup.most), sight: .Region { view: setup.view } } }
+
+enum Msg {
+    /// Whatever the mouse and the keys do in the picture.
+    Plot { ev: ui.InputEvent }
+    /// Nothing has moved for a while.
+    Rest { number: u64 }
+    Families { open: bool }
+    Family { i: u64, open: bool }
+    Entered { entry: Entry }
+    Typed { entry: Entry, text: str, marked: (u64, u64) }
+    TypingDone
+    TypingBack
+    /// The positions of the two sliders.
+    Least { at: f32 }
+    Most { at: f32 }
+    Fit
+    Reset
+    InRatios
+    Shaded
+    Extremes
+    Legend
+    /// A focus was chosen by its number in the table. The keys that move or remove it are for the picture.
+    Choose { i: u64 }
+    Roll { by: f32 }
+    RollTo { row: u64 }
+    /// An arrow key leads from one cell of the table to another.
+    Step { row: u64, column: u64 }
+    /// The bar of the panel was dragged to there, from 0 to 1.
+    Pull { at: f32 }
+    Add
+    Remove
+    RemoveOthers
+    Ask { what: Ask }
+    /// What came of a file.
+    Loaded { setup: nlipse.Setup }
+    Said { message: str }
+    Failed { title: str, message: str }
+    Understood
+    Close
+    Changed { focused: bool }
+}
+
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Plot { ev } => plot(mut s, ev, mut cmds)
+        .Rest { number } => if number == s.rests { s.restless = false; s.stale = true }
+        .Families { open } => { s.families_open = open; if !open { cmds.focus(family_id()) } }
+        .Family { i, open } => {
+            s.families_open = open
+            if !open { cmds.focus(family_id()) }
+            s.choose(nlipse.FAMILIES[std.num.min(i, nlipse.FAMILIES.len() - 1)].1)
+        }
+        .Entered { entry } => {
+            // Also after Enter: the next number that is typed is another try.
+            s.take_over()
+            if entry is .Cell { row, .. } && s.selected != .Some(row) { s.select(row) }
+            s.entered = .Some(entry)
+        }
+        .Typed { entry, text, marked } => {
+            let before = if s.typing is .Some(t) && t.entry == entry { t.before.clone() } else { s.text_of(entry) }
+            s.typing = .Some(Typing { entry, before, text, marked, trouble: "" })
+        }
+        .TypingDone => { s.take_over(); s.entered = .None }
+        .TypingBack => s.typing = .None
+        .Least { at } => { s.levels.ask_least(s.levels.level_at(at.round().to_u64(), s.setup.in_ratios)); s.touched(); s.stir(mut cmds) }
+        .Most { at } => { s.levels.ask_most(s.levels.level_at(at.round().to_u64(), s.setup.in_ratios)); s.touched(); s.stir(mut cmds) }
+        .Fit => { s.levels.fit_due = true; s.typing = .None; s.touched() }
+        .Reset => { s.sight = .Region { view: s.setup.view }; s.touched() }
+        .InRatios => { s.setup.in_ratios = !s.setup.in_ratios; s.touched() }
+        .Shaded => { s.setup.shaded = !s.setup.shaded; s.touched() }
+        .Extremes => { s.setup.extremes = !s.setup.extremes; s.touched() }
+        .Legend => { s.setup.legend = !s.setup.legend; s.touched() }
+        .Choose { i } => if i < s.setup.foci.len() { s.select(i); cmds.focus(picture_id()) }
+        // A row for a line, which is 8 points: three for a notch with the usual setting of Windows. A touchpad sends less at a time.
+        .Roll { by } => {
+            s.turned += by / 8.0
+            let rows = s.turned.trunc()
+            s.turned -= rows
+            s.roll_to(std.num.max(s.first_row.to_i64() + rows.to_i64(), 0).to_u64())
+        }
+        .RollTo { row } => s.roll_to(row)
+        .Pull { at } => s.pulled = .Some(at)
+        .Step { row, column } => {
+            s.take_over()
+            s.select(std.num.min(row, s.setup.foci.len() - 1))
+            cmds.focus(cell_id(s.selected ?? 0, column))
+        }
+        .Add => {
+            let (x, y) = s.middle()
+            if s.add(x, y) { cmds.focus(picture_id()) }
+        }
+        .Remove => if s.selected is .Some(i) { s.remove(i) }
+        .RemoveOthers => if s.selected is .Some(i) {
+            s.setup.foci = [s.setup.foci[i]]
+            s.hold = .Nothing
+            s.typing = .None
+            s.roll_to(0)
+            s.select(0)
+            cmds.focus(picture_id())
+        }
+        .Ask { what } => { s.take_over(); s.ask = .Some(what) }
+        .Loaded { setup } => s.show(setup)
+        .Said { message } => s.message = message
+        .Failed { title, message } => { s.trouble = .Some((title, message)); cmds.focus(answer_id()) }
+        .Understood => { s.trouble = .None; cmds.focus(picture_id()) }
+        .Close => { s.take_over(); cmds.quit() }
+        // The keys are for the picture from the beginning.
+        .Changed { focused } => {
+            if !focused { s.let_go() }
+            if !s.opened { s.opened = true; cmds.focus(picture_id()) }
+        }
+    }
+}
+
+fn picture_id() -> ui.Id { ui.key("root").child("all").child("work").child("plot") }
+fn family_id() -> ui.Id { ui.key("root").child("all").child("work").child("side").child("head").child("family") }
+fn panel_id() -> ui.Id { ui.key("root").child("all").child("work").child("side").child("rolling").child("panel") }
+
+/// A control in the panel by its keys.
+fn control(path: str) -> ui.Id {
+    let id = panel_id()
+    for key in std.text.split(path, "/") { id = id.child(key) }
+    id
+}
+
+const COLUMNS: [str; 3] = ["x", "y", "weight"]
+fn cell_id(row: u64, column: u64) -> ui.Id { control("foci/table/body/rows").index(row).child(COLUMNS[column]) }
+
+/// The button of a dialog that Enter presses.
+fn answer_id() -> ui.Id { ui.key("root").child("dialog").child("center").child("middle").child("panel").child("answers").child("ok") }
+
+/// The picture has to be made again.
+fn State.touched(mut s: State) {
+    s.stale = true
+    s.message = ""
+    // A refused number is given up once the one in use has changed in another way, such as by a slider or the mouse.
+    if s.typing is .Some(t) && !t.trouble.is_empty() && s.text_of(t.entry) != t.before { s.typing = .None }
+}
+
+/// Another plot takes the place of this one.
+fn State.show(mut s: State, setup: nlipse.Setup) {
+    s.setup = setup.clone()
+    s.levels = nlipse.Leveling.new(setup.least, setup.most)
+    s.sight = .Region { view: setup.view }
+    s.selected = .None
+    s.hold = .Nothing
+    s.typing = .None
+    s.first_row = 0
+    s.touched()
+}
+
+/// What a file keeps: the levels as they were asked for, and the view as it was asked for.
+fn State.kept(s: State) -> nlipse.Setup {
+    let (least, most) = if s.levels.fit_due { nlipse.NOT_CHOSEN } else { s.levels.asked }
+    // Next to 1e100 a picture shows more than a file may have.
+    let view = s.view()
+    nlipse.Setup { least, most, view: if view.is_good() { view } else { s.setup.view }, ..s.setup.clone() }
+}
+
+/// The view that was asked for. The picture may show more.
+fn State.view(s: State) -> nlipse.View {
+    match s.sight { .Region { view } => view, .Chosen { .. } => s.now().view() }
+}
+
+/// What a picture would show now.
+fn State.now(s: State) -> nlipse.Frame { s.sight.frame(std.num.max(s.area.w, 2), std.num.max(s.area.h, 2)) }
+
+/// The place in the middle of the view that was asked for.
+fn State.middle(s: State) -> (f64, f64) {
+    let f = s.now()
+    f.place((f.width - 1).to_f64() / 2.0, (f.height - 1).to_f64() / 2.0)
+}
+
+/// Another family begins with its usual parameter and spacing, and with levels that suit it.
+fn State.choose(mut s: State, family: nlipse.Family) {
+    if family == s.setup.family { return }
+    s.setup.family = family
+    s.setup.parameter = family.usual_parameter()
+    s.setup.in_ratios = family == .Cassini
+    s.levels.fit_due = true
+    s.typing = .None
+    s.touched()
+}
+
+/// Selects a focus, and rolls the table to its row.
+fn State.select(mut s: State, i: u64) {
+    s.selected = .Some(i)
+    if i < s.first_row { s.roll_to(i) }
+    if i >= s.first_row + s.rows { s.roll_to(i + 1 - s.rows) }
+    s.touched()
+}
+
+fn State.roll_to(mut s: State, row: u64) {
+    s.first_row = std.num.min(row, std.u64.saturating_sub(s.setup.foci.len(), s.rows))
+    if s.typing is .Some(t) && s.hides(t.entry) { s.take_over() }
+    if s.entered is .Some(entry) && s.hides(entry) { s.entered = .None }
+}
+
+/// Whether a cell is rolled out of sight. Its field is gone then, and nobody hears that it was left.
+fn State.hides(s: State, entry: Entry) -> bool { entry is .Cell { row, .. } && (row < s.first_row || row >= s.first_row + s.rows) }
+
+/// Looks after the panel once it is laid out, for the package does not: rolls it, gives the table the room that is left, and has a bar shown
+/// if all that does not fit. True if something has changed.
+fn State.arrange(mut s: State, mut w: ui.Scene<Msg>) -> bool {
+    let by = s.to_roll(w)
+    if by != 0.0 && w.eph.scroll_by(panel_id(), by, std.f32.MAX, w.now_ns) { return true }
+    let (.Some(panel), .Some(start), .Some(table), .Some(end)) = (w.rect_of(panel_id()), w.rect_of(control("about")), w.rect_of(control("foci/table/body")), w.rect_of(control("help"))) else { return false }
+    // What all but the rows needs. Half a point more, or rounding would decide where the room is a whole number of rows.
+    let rest = end.y + end.h - start.y + 2.0 * EDGE - table.h
+    let rows = std.num.max(((panel.h - rest + 0.5) / ROW).floor().to_i64(), FEWEST_ROWS.to_i64()).to_u64()
+    let all = rest + ROW * rows.to_f64().to_f32()
+    let rolled: Option<(f32, f32, f32)> = if all > panel.h + 1.0 { .Some((panel.h, panel.h / all, std.num.min(w.scroll_of(panel_id()) / (all - panel.h), 1.0))) } else { .None }
+    if rows == s.rows && rolled == s.rolled { return false }
+    s.rolled = rolled
+    if rows != s.rows { s.rows = rows; s.roll_to(s.first_row) }
+    true
+}
+
+/// How far the panel is to be rolled: to where its bar was dragged, or until the control that the keyboard has come to is in sight, and some
+/// room beyond it, for Tab finds only what is in sight.
+fn State.to_roll(mut s: State, w: ui.Scene<Msg>) -> f32 {
+    let (offset, id) = (w.scroll_of(panel_id()), w.focused())
+    if std.mem.take(mut s.pulled) is .Some(at) && s.rolled is .Some((high, seen, _)) { return at * (high / seen - high) - offset }
+    if id == s.followed { return 0.0 }
+    s.followed = id
+    if id == family_id() { return -offset }
+    let (.Some(panel), .Some(one)) = (w.rect_of(panel_id()), w.rect_of(id)) else { return 0.0 }
+    // With the mouse nothing is out of reach, and a button must not roll away under it.
+    if w.eph.pointer_focus || one.x < panel.x { return 0.0 }
+    let room = 3.0 * ROW
+    std.num.max(one.y + one.h + room - panel.y - panel.h, 0.0) + std.num.min(one.y - room - panel.y, 0.0)
+}
+
+/// Adds a focus and selects it. False if there are too many already.
+fn State.add(mut s: State, x: f64, y: f64) -> bool {
+    if s.setup.foci.len() >= nlipse.MOST_FOCI { s.message = "At most ${nlipse.MOST_FOCI} foci are possible"; return false }
+    s.setup.foci.push(nlipse.Focus { x, y, weight: 1.0 })
+    s.select(s.setup.foci.len() - 1)
+    true
+}
+
+/// Removes a focus, but never the last one. Afterwards none is selected in its place, or pressing Delete twice would remove one that nobody
+/// chose.
+fn State.remove(mut s: State, i: u64) {
+    if s.setup.foci.len() < 2 || i >= s.setup.foci.len() { return }
+    let _ = s.setup.foci.try_remove(i)
+    s.selected = match s.selected { .Some(k) => if k == i { .None } else { .Some(if k > i { k - 1 } else { k }) }, .None => .None }
+    s.hold = .Nothing
+    s.typing = .None
+    s.roll_to(s.first_row)
+    s.touched()
+}
+
+/// The text of an entry while nobody types there.
+fn State.text_of(s: State, entry: Entry) -> str {
+    let v = s.view()
+    match entry {
+        .Parameter => nlipse.shortest(s.setup.parameter)
+        .Count => "${s.setup.count}"
+        .Least => nlipse.written(s.levels.shown.0, std.num.min(s.digits() + 1, 17))
+        .Most => nlipse.written(s.levels.shown.1, std.num.min(s.digits() + 1, 17))
+        .Left => s.short(v.left)
+        .Right => s.short(v.right)
+        .Bottom => s.short(v.bottom)
+        .Top => s.short(v.top)
+        .Cell { row, column } => if row < s.setup.foci.len() { s.short(part(s.setup.foci[row], column)) } else { "" }
+    }
+}
+
+/// A number as it was typed, or if a field has no room for all its digits, with those that a step to the next pixel changes.
+fn State.short(s: State, value: f64) -> str {
+    let text = nlipse.shortest(value)
+    if text.len() <= 12 { text } else { nlipse.written(value, nlipse.digits_for(value, s.now().step, 5)) }
+}
+
+fn part(f: nlipse.Focus, column: u64) -> f64 { match column { 0 => f.x, 1 => f.y, _ => f.weight } }
+
+/// With how many digits the levels are written.
+fn State.digits(s: State) -> u64 { if s.plot is .Some(p) { p.digits } else { 4 } }
+
+/// Takes over what was typed. What is refused stays in its field with the reason, and the old number stays in use.
+fn State.take_over(mut s: State) {
+    let .Some(t) = std.mem.take(mut s.typing) else { return }
+    if (try s.enter(t)) is .Err(e) { s.typing = .Some(Typing { trouble: e.message, ..t }) }
+}
+
+fn State.enter(mut s: State, t: Typing) fails { nlipse.Refused } {
+    // Nothing is changed by going through a field.
+    if t.text == t.before { return }
+    match t.entry {
+        .Parameter => {
+            let value = s.setup.family.typed_parameter(t.text)?
+            if value == s.setup.parameter { return }
+            s.setup.parameter = value
+            s.levels.fit_due = true
+        }
+        .Count => s.setup.count = nlipse.typed_count(t.text, "The number of levels", nlipse.MOST_LEVELS)?
+        .Least => s.levels.ask_least(nlipse.typed_number(t.text, "The lowest level")?)
+        .Most => s.levels.ask_most(nlipse.typed_number(t.text, "The highest level")?)
+        .Left | .Right | .Bottom | .Top => {
+            let v = s.view()
+            let value = nlipse.typed_number(t.text, "The edge of the view")?
+            let (width, height) = (v.right - v.left, v.top - v.bottom)
+            // An edge that passes the other one takes it along.
+            match t.entry {
+                .Left => { v.left = value; if value >= v.right { v.right = value + width } }
+                .Right => { v.right = value; if value <= v.left { v.left = value - width } }
+                .Bottom => { v.bottom = value; if value >= v.top { v.top = value + height } }
+                _ => { v.top = value; if value <= v.bottom { v.bottom = value - height } }
+            }
+            if !v.is_good() { fail nlipse.Refused { message: "There is no such view: the numbers are too large, or too close together" } }
+            s.setup.view = v
+            s.sight = .Region { view: v }
+        }
+        .Cell { row, column } => {
+            let value = nlipse.typed_number(t.text, ["x", "y", "The weight"][column])?
+            if row >= s.setup.foci.len() { return }
+            match column { 0 => s.setup.foci[row].x = value, 1 => s.setup.foci[row].y = value, _ => s.setup.foci[row].weight = value }
+        }
+    }
+    s.touched()
+}
+
+/// Whether the picture wants to hear of it. The rest goes its usual way, such as Tab to the next control.
+fn heard(kind: ui.InputKind) -> bool {
+    match kind {
+        .Down { .. } | .Move | .Up { .. } | .Cancel | .Leave | .Wheel { .. } => true
+        .Key { key, .. } => key is .Left | .Right | .Up | .Down | .Delete
+        _ => false
+    }
+}
+
+/// After so many milliseconds without a movement the levels settle.
+const PAUSE: i64 = 180
+
+fn plot(mut s: State, ev: ui.InputEvent, mut cmds: ui.Cmds<Msg>) {
+    // Whole pixels, so that a new focus lies where the picture has a value, and the curves do not tremble while the plane is moved.
+    let pixel = ((ev.x * s.area.across).round().to_f64(), (ev.y * s.area.down).round().to_f64())
+    let place = s.now().place(pixel.0, pixel.1)
+    match ev.kind {
+        .Down { button, .. } => {
+            s.take_over()
+            s.let_go()
+            // After the wheel, or an edge that was typed, the picture does not show yet what is under the mouse.
+            if !(button is .Middle) && s.frame is .Some(f) && f.step != s.now().step { return }
+            let near = s.near(pixel)
+            match button {
+                .Left => {
+                    if near is .Some(i) { s.select(i) } else if !s.add(place.0, place.1) { return }
+                    let .Some(i) = s.selected else { return }
+                    s.hold = .Focus { i, mouse: place, focus: (s.setup.foci[i].x, s.setup.foci[i].y) }
+                }
+                .Right => if near is .Some(i) { s.remove(i) }
+                .Middle => s.hold = .Plane { frame: s.now(), pixel }
+            }
+        }
+        .Move => {
+            s.mouse = .Some(pixel)
+            match s.hold {
+                .Focus { i, mouse, focus } => {
+                    // Where the mouse is back at its place, the focus is back at its own to the last digit.
+                    let to = (if place.0 == mouse.0 { focus.0 } else { place.0 + (focus.0 - mouse.0) }, if place.1 == mouse.1 { focus.1 } else { place.1 + (focus.1 - mouse.1) })
+                    s.move_to(i, to.0, to.1)
+                }
+                .Plane { frame, pixel: from } => if pixel != from || s.sight is .Chosen { .. } { s.sight = frame.moved(pixel.0 - from.0, pixel.1 - from.1); s.touched() }
+                .Nothing => ()
+            }
+        }
+        // Also if the window loses the focus, or another button is pressed meanwhile.
+        .Up { .. } | .Cancel => s.let_go()
+        .Leave => s.mouse = .None
+        .Wheel { dy, .. } => {
+            // A notch is 24 points with the usual setting. While the wheel is pressed to move the plane it does not zoom, for it turns easily then.
+            let notches = std.num.clamp(dy.to_f64() / 24.0, -3.0, 3.0)
+            if s.hold is .Plane { .. } || notches == 0.0 { return }
+            if s.now().zoomed(pixel.0, pixel.1, std.f64.pow(0.85, -notches)) is .Some(to) { s.sight = to; s.touched(); s.stir(mut cmds) }
+        }
+        .Key { key, .. } => {
+            let .Some(i) = s.selected else { return }
+            if key is .Delete { s.remove(i); return }
+            let step = if ev.mods.shift { 0.01f64 } else { 0.1 }
+            let (across, up) = match key { .Left => (-step, 0.0f64), .Right => (step, 0.0f64), .Up => (0.0f64, step), _ => (0.0f64, -step) }
+            let f = s.setup.foci[i]
+            s.move_to(i, plain(f.x, across), plain(f.y, up))
+            s.stir(mut cmds)
+        }
+        _ => ()
+    }
+}
+
+/// A coordinate after a step. Ten steps of 0.1 are to make 1, and not 0.9999999999999999.
+fn plain(value: f64, step: f64) -> f64 { if step == 0.0 { value } else { std.num.parse_f64(nlipse.written(value + step, 15)) ?? value } }
+
+fn State.move_to(mut s: State, i: u64, x: f64, y: f64) {
+    if i >= s.setup.foci.len() || !x.is_finite() || !y.is_finite() { return }
+    s.setup.foci[i].x = x
+    s.setup.foci[i].y = y
+    s.touched()
+}
+
+/// The mouse holds nothing any more, and the levels may settle.
+fn State.let_go(mut s: State) {
+    if s.hold is .Nothing { return }
+    s.hold = .Nothing
+    s.stale = true
+}
+
+/// Something moves that nobody holds in the picture. Once it pauses the levels settle.
+fn State.stir(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.restless = true
+    s.rests += 1
+    cmds.after(std.time.millis(PAUSE), .Rest { number: s.rests })
+}
+
+fn State.is_moving(s: State) -> bool { s.restless || !(s.hold is .Nothing) }
+
+/// The focus nearest to a pixel, of those less than eleven points away.
+fn State.near(s: State, pixel: (f64, f64)) -> Option<u64> {
+    let (f, found, least) = (s.now(), Option<u64>.None, std.f64.pow(11.0 * s.area.across.to_f64(), 2.0))
+    for i in 0..s.setup.foci.len() {
+        let (x, y) = f.pixel(s.setup.foci[i].x, s.setup.foci[i].y)
+        let far = (x - pixel.0) * (x - pixel.0) + (y - pixel.1) * (y - pixel.1)
+        if far < least { least = far; found = .Some(i) }
+    }
+    found
+}
+
+/// The room for the picture in a window of so many points and pixels. The renderer draws a point `all.w / window.w` pixels wide, and that
+/// is not quite the scale of the display, as the window's size is rounded to whole points: 1000 pixels at 150 percent are 667 points.
+fn area_of(window: ui.Size, all: ui.PixelSize) -> Area {
+    if all.is_empty() || !(window.w > 0.0 && window.h > 0.0) { return Area {} }
+    let (across, down) = (all.w.to_f32() / window.w, all.h.to_f32() / window.h)
+    Area { w: whole((window.w - PANEL) * across), h: whole((window.h - STATUS) * down), across, down }
+}
+
+fn whole(pixels: f32) -> u64 { if pixels >= 1.0 { (pixels + 0.01).to_u64() } else { 0 } }
+
+/// A new picture is there. Its levels count if nothing was changed since it was ordered.
+fn State.shows(mut s: State, image: ui.ImageId, move done: Done) {
+    s.image = image
+    if !s.stale { s.levels = done.levels }
+    s.frame = .Some(done.frame)
+    s.took = done.took
+    s.plot = .Some(done.plot)
+}
+
+/// How far the last picture has to be moved to lie right, in points. Until the next one comes it moves along with the plane.
+fn State.shift(s: State) -> (f32, f32) {
+    let .Some(f) = s.frame else { return (0.0, 0.0) }
+    let (x, y) = f.way_to(s.now())
+    (x.to_f32() / s.area.across, y.to_f32() / s.area.down)
+}
+
+/// The size of the last picture in points: with it a pixel of the picture is a pixel of the screen.
+fn State.image_size(s: State) -> ui.Size {
+    let .Some(f) = s.frame else { return ui.Size { w: 0.0, h: 0.0 } }
+    ui.Size { w: f.width.to_f32() / s.area.across, h: f.height.to_f32() / s.area.down }
+}
+
+/// The place under the mouse and the value of the field there.
+fn State.reading(s: State) -> str {
+    let .Some((px, py)) = s.mouse else { return "Move the mouse over the plot to see its values" }
+    let (f, v) = (s.now(), s.now().view())
+    let (x, y) = f.place(px, py)
+    let digits = std.num.min(s.digits() + 2, 17)
+    let (across, up) = (nlipse.digits_for(std.f64.max(v.left.abs(), v.right.abs()), f.step, 5), nlipse.digits_for(std.f64.max(v.bottom.abs(), v.top.abs()), f.step, 5))
+    "(${nlipse.written(x, across)}, ${nlipse.written(y, up)})   F = ${nlipse.written(s.setup.field().reading(x, y, digits), digits)}"
+}
+
+/// What there is to say about the last picture.
+fn State.notes(s: State) -> str {
+    if s.typing is .Some(t) && !t.trouble.is_empty() { return t.trouble.clone() }
+    if !s.message.is_empty() { return s.message.clone() }
+    if s.slow { return "Computing the plot\u{2026}" }
+    let .Some(p) = s.plot else { return "" }
+    let .Some(e) = p.extent else { return "No value in this view is finite" }
+    if e.least == e.most { return "The value is the same everywhere in this view, so there are no curves" }
+    let ((low, high), (least, most)) = (s.levels.asked, s.levels.shown)
+    if least > high || most < low { return "This view has no values from ${s.short(low)} to ${s.short(high)}, so other levels are shown" }
+    // As long as the keyboard is where the level was typed.
+    if s.entered == .Some(.Least) && least > low { return "This view has no value as small as ${s.short(low)}, so a level near the minimum is shown" }
+    if s.entered == .Some(.Most) && most < high { return "This view has no value as large as ${s.short(high)}, so a level near the maximum is shown" }
+    if s.setup.in_ratios && least <= 0.0 { return "A constant ratio needs levels above 0, so the levels are evenly spaced" }
+    "Drawn in ${s.took / 1_000_000} ms, ${p.picture.xs.len()} × ${p.picture.ys.len()} pixels"
+}

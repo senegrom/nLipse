@@ -1,0 +1,118 @@
+/// Sums of square roots, rounded correctly to a double.
+namespace nlipse
+
+/// The square root of `over / under`, or that taken off if `minus`.
+struct Root { minus: bool, over: Exact, under: Exact }
+
+/// So many bits the sum is first worked out to, and so many at most. No double needs more than the last by any means but chance.
+const FIRST_BITS: u64 = 128
+const LAST_BITS: u64 = 1 << 14
+
+/// The double nearest to the sum of `roots`, divided by `parts`. A negative sum that is too small for a double gives -0.0, one of
+/// exactly nothing 0.0.
+///
+/// Each root is a whole number of steps, too small by less than one step. So the sum lies between two whole numbers that are no
+/// further apart than there are roots. If both round to the same double, that is the answer, and if not, the steps have to be finer.
+fn root_sum(roots: Vec<Root>, parts: u64) -> f64 {
+    if roots.is_empty() { return 0.0 }
+    let top = roots.map({ r => (r.over.top() - r.under.top()) >> 1 }).fold(std.i64.MIN) { a, b => std.num.max(a, b) }
+    let bits = FIRST_BITS
+    loop {
+        let fine = bits.to_i64() - top
+        let (low, high) = (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
+        for r in roots {
+            let (steps, whole) = r.steps(fine)
+            let next = if whole { steps.clone() } else { steps.add(std.bigint.BigInt.one()) }
+            if r.minus { low = low.sub(next); high = high.sub(steps) } else { low = low.add(steps); high = high.add(next) }
+        }
+        let (a, b) = (nearest(floor_div(low.shl(64), parts), -fine - 64), nearest(floor_div(high.shl(64).neg(), parts).neg(), -fine - 64))
+        if a.to_bits() == b.to_bits() { return a }
+        if bits >= LAST_BITS {
+            // As good as on the border between two doubles, where the even one counts, or as good as nothing.
+            return if a == 0.0 && b == 0.0 { 0.0 } else if a.to_bits() & 1 == 0 { a } else { b }
+        }
+        bits *= 2
+        if bits == 4 * FIRST_BITS {
+            // Still open, so some may cancel.
+            let fewer = gathered(roots)
+            if fewer.len() < roots.len() { return root_sum(fewer, parts) }
+        }
+    }
+}
+
+/// The same sum with one root for all those whose quotients are fractions, as in a line through all foci. The others never cancel, so what
+/// does is then gone for certain.
+fn gathered(roots: Vec<Root>) -> Vec<Root> {
+    let (found, left) = (Vec.new<Root>(), roots.clone())
+    left.retain { r => !r.over.is_zero() }
+    while !left.is_empty() {
+        // The root of a / b is that of a b, divided by b, and that of a b is that of a b c d, divided by that of c d.
+        let first = left[0].over.mul(left[0].under)
+        let (over, under, others) = (Exact.of(0.0), Exact.of(1.0), Vec.new<Root>())
+        for r in left {
+            let .Some(both) = r.over.mul(r.under).mul(first).root() else { others.push(r.clone()); continue }
+            over = over.mul(r.under).add((if r.minus { both.neg() } else { both }).mul(under))
+            under = under.mul(r.under)
+        }
+        if !over.is_zero() { found.push(Root { minus: over.is_neg(), over: over.mul(over), under: under.mul(under).mul(first) }) }
+        left = others
+    }
+    found
+}
+
+/// The square root, if it is an exact number too.
+fn Exact.root(a: Exact) -> Option<Exact> {
+    let (m, e) = if a.e % 2 == 0 { (a.m.clone(), a.e) } else { (a.m.shl(1), a.e - 1) }
+    let root = whole_root(m)
+    if root.mul(root) == m { .Some(Exact { m: root, e: e / 2 }) } else { .None }
+}
+
+/// How many steps of two to the power of `-fine` the root has, rounded down, and whether that is all.
+fn Root.steps(r: Root, fine: i64) -> (std.bigint.BigInt, bool) {
+    let shift = r.over.e - r.under.e + 2 * fine
+    let (over, under) = if shift >= 0 { (r.over.m.shl(shift.to_u64()), r.under.m.clone()) } else { (r.over.m.clone(), r.under.m.shl((-shift).to_u64())) }
+    let (square, rest) = over.div_rem(under) ?? (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
+    let root = whole_root(square)
+    let whole = rest.is_zero() && root.mul(root) == square
+    (root, whole)
+}
+
+/// The largest whole number whose square is no more than `n`.
+fn whole_root(n: std.bigint.BigInt) -> std.bigint.BigInt {
+    if n.is_zero() { return n.clone() }
+    let guess = std.bigint.BigInt.one().shl((n.bit_len() + 1) / 2)
+    loop {
+        let next = guess.add(n.div(guess) ?? std.bigint.BigInt.zero()).shr(1)
+        if next >= guess { return guess }
+        guess = next
+    }
+}
+
+fn floor_div(n: std.bigint.BigInt, by: u64) -> std.bigint.BigInt {
+    if by == 1 { return n.clone() }
+    let (quotient, rest) = n.div_rem(std.bigint.BigInt.from_u64(by)) ?? (std.bigint.BigInt.zero(), std.bigint.BigInt.zero())
+    if rest.is_neg() { quotient.sub(std.bigint.BigInt.one()) } else { quotient }
+}
+
+/// The exponent of the smallest power of two above the number.
+fn Exact.top(a: Exact) -> i64 { a.m.bit_len().to_i64() + a.e }
+
+/// The double nearest to `m` times two to the power of `e`, of two equally near ones that with the even last digit.
+fn nearest(m: std.bigint.BigInt, e: i64) -> f64 {
+    if m.is_zero() { return 0.0 }
+    let sign: u64 = if m.is_neg() { 1u64 << 63 } else { 0 }
+    let size = m.abs()
+    let top = size.bit_len().to_i64() + e
+    if top > 1024 { return std.f64.from_bits(sign | std.f64.INF) }
+    if top < -1080 { return std.f64.from_bits(sign) }
+    // The last digit of a double of this size.
+    let unit = std.num.max(top - 53, -1074)
+    let digits = if e >= unit { size.shl((e - unit).to_u64()) } else {
+        let cut = (unit - e).to_u64()
+        let kept = size.shr(cut)
+        let (rest, half) = (size.sub(kept.shl(cut)), std.bigint.BigInt.one().shl(cut - 1))
+        if rest > half || (rest == half && kept.to_u64_wrapping() & 1 == 1) { kept.add(std.bigint.BigInt.one()) } else { kept }
+    }
+    // The leading digit adds one to the exponent, unless the number is too small to have one, and so does rounding up to a power of two.
+    std.f64.from_bits(sign | std.num.min(((unit + 1074).to_u64() << 52) + digits.to_u64_wrapping(), std.f64.INF))
+}

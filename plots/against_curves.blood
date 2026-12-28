@@ -1,0 +1,136 @@
+/// Holds whole pictures against a table of what the Java version of nLipse makes (reference/java/nlipse/render/Curves.java says what is in
+/// it): the range of values, the levels, the shades and the curves.
+///
+///     blood run --release nlipse.against_curves.main -- reference/curves.txt
+namespace nlipse.against_curves
+
+pub struct Outcome { pub scenes: u64, pub pieces: u64, pub wrong: Vec<str> }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(std.os.args()[0])?
+    let found = provide { std.tasks.PoolTasks } { compare(text) }
+    std.sys.Stdio.write_out("${found.scenes} scenes with ${found.pieces} pieces of curves, ${found.wrong.len()} differ\n")?
+    for i in 0..std.num.min(found.wrong.len(), 30) { std.sys.Stdio.write_out("${found.wrong[i]}\n")? }
+    if found.wrong.is_empty() { 0 } else { 1 }
+}
+
+pub fn compare(text: str) -> Outcome needs { std.tasks.Tasks } {
+    let found = Outcome { scenes: 0, pieces: 0, wrong: [] }
+    for s in scenes(text) {
+        found.scenes += 1
+        found.pieces += s.pieces.len()
+        for what in s.differences() { found.wrong.push("scene ${found.scenes} ${s.family}: $what") }
+    }
+    found
+}
+
+/// A scene, and what Java makes of it.
+pub struct Scene {
+    pub family: str
+    pub setup: nlipse.Setup
+    pub width: u64
+    pub height: u64
+    extent: Vec<f64>
+    levels: Vec<f64>
+    shades: Vec<u64>
+    /// The number of a level, and the ends of a piece of its curves.
+    pieces: Vec<(u64, Vec<f64>)>
+}
+
+pub fn scenes(text: str) -> Vec<Scene> {
+    let (all, of_one) = (Vec.new<Scene>(), Vec.new<Vec<str>>())
+    for line in std.text.lines(text) {
+        let parts = std.text.split(line, " ")
+        if parts[0] == "scene" && !of_one.is_empty() { all.push(read(of_one)); of_one.clear() }
+        of_one.push(parts)
+    }
+    all.push(read(of_one))
+    all
+}
+
+fn read(lines: Vec<Vec<str>>) -> Scene {
+    let (head, sizes) = (lines[0].clone(), doubles(lines[0], 2))
+    let family = nlipse.Family.Sum
+    for (name, one) in nlipse.FAMILIES { if name == head[1] { family = one } }
+    let s = Scene {
+        family: head[1].clone(), width: whole(head[7]), height: whole(head[8]), extent: [], levels: [], shades: [], pieces: []
+        setup: nlipse.Setup {
+            family, parameter: sizes[0], foci: [], view: nlipse.View { left: sizes[1], right: sizes[2], bottom: sizes[3], top: sizes[4] }
+            count: whole(head[9]), in_ratios: head[10] == "1", ..nlipse.Setup.first()
+        }
+    }
+    for line in lines {
+        match line[0] {
+            "focus" => { let one = doubles(line, 1); s.setup.foci.push(nlipse.Focus { x: one[0], y: one[1], weight: one[2] }) }
+            "extent" => if line[1] != "-" { s.extent = doubles(line, 1) }
+            "levels" => s.levels = doubles(line, 1)
+            "shades" => s.shades = [std.num.parse_u64_radix(line[1][2 * i..2 * i + 2], 16) ?? 999 for i in 0..s.width * s.height]
+            "piece" => s.pieces.push((whole(line[1]), [std.num.parse_f64(line[i]) ?? -1.0 for i in 2..6u64]))
+            _ => ()
+        }
+    }
+    s
+}
+
+/// The numbers of a line from the word `from` on, which are the bits of doubles.
+fn doubles(line: Vec<str>, from: u64) -> Vec<f64> { [std.f64.from_bits(std.num.parse_u64_radix(line[i], 16) ?? 0) for i in from..line.len()] }
+
+fn whole(word: str) -> u64 { std.num.parse_u64(word) ?? 0 }
+
+fn Scene.differences(s: Scene) -> Vec<str> needs { std.tasks.Tasks } {
+    let wrong: Vec<str> = []
+    let field = s.setup.field()
+    let (v, w, h) = (s.setup.view, s.width, s.height)
+    let (xs, ys) = (places(v.left, v.right, w), places(v.top, v.bottom, h))
+    let p = nlipse.Picture.of_rows(field, xs, ys, field.picture(xs, ys))
+    let .Some(e) = p.extent(s.setup.in_ratios) else { return if s.extent.is_empty() { [] } else { ["no value is finite"] } }
+    if s.extent.is_empty() { return ["some value is finite"] }
+    // Of several places with equal values the last digit may decide, so the values there count.
+    let (least, most) = (field.row([s.extent[2]], s.extent[3])[0], field.row([s.extent[4]], s.extent[5])[0])
+    for (mine, right) in [(e.least, s.extent[0]), (least, s.extent[0]), (e.most, s.extent[1]), (most, s.extent[1]), (e.from, s.extent[6]), (e.to, s.extent[7])] {
+        if !nlipse.against.looks_like(mine, right) { wrong.push("extent $mine, not $right") }
+    }
+    let levels = s.levels.clone()
+    if levels[0] == s.extent[6] && levels[levels.len() - 1] == s.extent[7] {
+        // The first one is the smallest value, which may differ in the last digit.
+        levels = nlipse.levels(e.from, e.to, s.setup.count, s.setup.in_ratios)
+        if levels.len() != s.levels.len() { return ["${levels.len()} levels, not ${s.levels.len()}"] }
+        for i in 0..levels.len() { if !nlipse.against.looks_like(levels[i], s.levels[i]) { wrong.push("level $i is ${levels[i]}, not ${s.levels[i]}") } }
+    }
+    for i in 0..s.shades.len() {
+        let mine = e.shade_of(p.rows[i / s.width][i % s.width])
+        if mine != s.shades[i] { wrong.push("shade $mine at ${i % s.width} ${i / s.width}, not ${s.shades[i]}") }
+    }
+    let curves = p.curves(levels)
+    for level in 0..levels.len() {
+        let mine: Vec<Vec<f64>> = []
+        for curve in curves[level] {
+            for i in 1..curve.points.len() {
+                let (a, b) = (curve.points[i - 1], curve.points[i])
+                if (a.0 - b.0).abs() + (a.1 - b.1).abs() > 1e-9 { mine.push([a.0, a.1, b.0, b.1]) }
+            }
+        }
+        // Every piece must be there once, in either direction.
+        for (of_level, piece) in s.pieces {
+            if of_level != level { continue }
+            if mine.find_index({ q => near(q, piece) || near([q[2], q[3], q[0], q[1]], piece) }) is .Some(i) { let _ = mine.try_remove(i) } else { wrong.push("level $level lacks the piece $piece") }
+        }
+        for piece in mine { wrong.push("level $level has the piece $piece too much") }
+    }
+    wrong
+}
+
+/// So many places from `start` to `end`, the two included, as the Java version has them.
+fn places(start: f64, end: f64, count: u64) -> Vec<f64> {
+    let gaps = (count - 1).to_f64()
+    let step = (end - start) / gaps
+    // Rounded up, it can lead beyond the end.
+    let last = std.f64.fma(gaps, step, start)
+    if (if step > 0.0 { last > end } else { last < end }) { step = std.f64.from_bits(step.to_bits() - 1) }
+    [if i == 0 { start } else if i == count - 1 { end } else { std.f64.fma(i.to_f64(), step, start) } for i in 0..count]
+}
+
+fn near(a: Vec<f64>, b: Vec<f64>) -> bool {
+    for i in 0..4u64 { if !((a[i] - b[i]).abs() < 1e-4) { return false } }
+    true
+}

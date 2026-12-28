@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="3" height="3" viewBox="0 0 3 3">
+<title>nLipse — n-Hyperbola (mean difference)</title>
+<desc>F = meanᵢ&lt;ⱼ |wᵢdᵢ − wⱼdⱼ|; 1 focus; levels 0.4000 to 2.000</desc>
+<rect width="3" height="3" fill="#ffffff"/>
+<g transform="translate(0.5 0.5)">
+<path stroke="#7d7d7d" d="M0 1H2"/>
+<path stroke="#7d7d7d" d="M1 0V2"/>
+<path fill="none" stroke="#1c22b8" stroke-width="0.025" stroke-linecap="round" stroke-linejoin="round" d="M1 0.6L0.6 1L1 1.4L1.4 1L1 0.6"/>
+<path fill="none" stroke="#1fb81c" stroke-width="0.025" stroke-linecap="round" stroke-linejoin="round" d="M0.517 0L0 0.517M1.483 0L2 0.517M0.517 2L0 1.483M2 1.483L1.483 2"/>
+<circle cx="1" cy="1" r="0.1" fill="#f59114" stroke="#ffffff" stroke-width="0.02"/>
+<circle cx="1" cy="1" r="0.07" fill="#d22d2d" stroke="#ffffff" stroke-width="0.02"/>
+<circle cx="0" cy="0" r="0.07" fill="#0fafbe" stroke="#ffffff" stroke-width="0.02"/>
+</g>
+<g transform="scale(0.02)" font-family="sans-serif" font-size="12">
+<rect x="65" y="8" width="77" height="46" rx="4" fill="#ffffff" fill-opacity="0.92" stroke="#7d7d7d"/>
+<path stroke="#1fb81c" stroke-width="2.5" stroke-linecap="round" d="M72 22h18"/><text x="96" y="26.5">1.200</text>
+<path stroke="#1c22b8" stroke-width="2.5" stroke-linecap="round" d="M72 39h18"/><text x="96" y="43.5">0.4000</text>
+</g>
+<rect x="0.5" y="0.5" width="2" height="2" fill="none" stroke="#000000"/>
+</svg>

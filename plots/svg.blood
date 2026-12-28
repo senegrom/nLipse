@@ -1,0 +1,44 @@
+/// A plot as a vector file. The shades have no place in it.
+namespace nlipse
+
+pub fn Plot.svg(p: Plot, s: Setup) -> str {
+    let (width, height, scale) = (p.picture.xs.len(), p.picture.ys.len(), p.look.scale)
+    let d = s.family.description()
+    let about: Vec<str> = [d.formula.clone()]
+    if s.family.parameter() is .Some(one) { about.push("${one.letter} = ${shortest(s.parameter)}") }
+    about.push("${s.foci.len()} ${if s.foci.len() == 1 { "focus" } else { "foci" }}")
+    if !p.levels.is_empty() { about.push("levels ${written(p.levels[0], p.digits)} to ${written(p.levels[p.levels.len() - 1], p.digits)}") }
+    let text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$width\" height=\"$height\" viewBox=\"0 0 $width $height\">\n"
+    text.push("<title>nLipse — ${safe(d.name)}</title>\n<desc>${safe(std.text.join(about, "; "))}</desc>\n")
+    // The place of a value is the middle of its pixel.
+    text.push("<rect width=\"$width\" height=\"$height\" fill=\"#ffffff\"/>\n<g transform=\"translate(0.5 0.5)\">\n")
+    let (x, y) = p.picture.pixel_of(0.0, 0.0)
+    let (right, bottom) = (width - 1, height - 1)
+    if y >= 0.0 && y <= bottom.to_f64() { text.push("<path stroke=\"${AXES.name()}\" d=\"M0 ${rounded(y)}H$right\"/>\n") }
+    if x >= 0.0 && x <= right.to_f64() { text.push("<path stroke=\"${AXES.name()}\" d=\"M${rounded(x)} 0V$bottom\"/>\n") }
+    for i in 0..p.curves.len() {
+        if p.curves[i].is_empty() { continue }
+        text.push("<path fill=\"none\" stroke=\"${level_colour(i, p.curves.len()).name()}\" stroke-width=\"${1.25 * scale}\" stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"")
+        for curve in p.curves[i] { text.push("M${std.text.join(["${rounded(x)} ${rounded(y)}" for (x, y) in curve.points], "L")}") }
+        text.push("\"/>\n")
+    }
+    for m in p.marks() { text.push("<circle cx=\"${rounded(m.x)}\" cy=\"${rounded(m.y)}\" r=\"${m.radius}\" fill=\"${m.colour.name()}\" stroke=\"#ffffff\" stroke-width=\"$scale\"/>\n") }
+    text.push("</g>\n")
+    if p.legend() is .Some(l) {
+        text.push("<g transform=\"scale($scale)\" font-family=\"sans-serif\" font-size=\"12\">\n<rect x=\"${rounded(l.left)}\" y=\"${rounded(l.top)}\" width=\"${rounded(l.width)}\" height=\"${rounded(l.height)}\" rx=\"4\" fill=\"#ffffff\" fill-opacity=\"0.92\" stroke=\"${AXES.name()}\"/>\n")
+        for row in 0..l.rows.len() {
+            let ((i, words), top) = (l.rows[row].clone(), l.top + 7.0 + ROW * row.to_f64())
+            text.push("<path stroke=\"${level_colour(i, p.curves.len()).name()}\" stroke-width=\"2.5\" stroke-linecap=\"round\" d=\"M${rounded(l.left + 7.0)} ${rounded(top + 7.0)}h18\"/><text x=\"${rounded(l.left + 31.0)}\" y=\"${rounded(top + 11.5)}\">$words</text>\n")
+        }
+        text.push("</g>\n")
+    }
+    text.push("<rect x=\"0.5\" y=\"0.5\" width=\"$right\" height=\"$bottom\" fill=\"none\" stroke=\"#000000\"/>\n</svg>\n")
+    text
+}
+
+fn safe(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+/// Three digits after the point are enough for a place.
+fn rounded(value: f64) -> str { shortest((value * 1000.0).round() / 1000.0) }
+
+fn Colour.name(c: Colour) -> str { "#${std.text.fmt_hex_u64(c.red.to_u64() << 16 | c.green.to_u64() << 8 | c.blue.to_u64(), 6)}" }

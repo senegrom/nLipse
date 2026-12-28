@@ -1,0 +1,36 @@
+/// Exact numbers: a whole number times a power of two. Every double is one, and so are their sums and products.
+namespace nlipse
+
+pub struct Exact { m: std.bigint.BigInt, e: i64 }
+
+/// The exact value of a finite double.
+pub fn Exact.of(v: f64) -> Exact {
+    let bits = v.to_bits()
+    let stored = (bits >> 52) & 2047
+    let digits = bits & ((1u64 << 52) - 1)
+    let m = std.bigint.BigInt.from_u64(if stored == 0 { digits } else { digits | (1u64 << 52) })
+    Exact { m: if bits >> 63 == 1 { m.neg() } else { m }, e: std.num.max(stored, 1).to_i64() - 1075 }
+}
+
+pub fn Exact.add(a: Exact, b: Exact) -> Exact {
+    let e = std.num.min(a.e, b.e)
+    Exact { m: a.scaled(e).add(b.scaled(e)), e }
+}
+
+pub fn Exact.neg(a: Exact) -> Exact { Exact { m: a.m.neg(), e: a.e } }
+
+pub fn Exact.sub(a: Exact, b: Exact) -> Exact { a.add(b.neg()) }
+
+pub fn Exact.mul(a: Exact, b: Exact) -> Exact { Exact { m: a.m.mul(b.m), e: a.e + b.e } }
+
+pub fn Exact.is_zero(a: Exact) -> bool { a.m.is_zero() }
+
+pub fn Exact.is_neg(a: Exact) -> bool { a.m.is_neg() }
+
+/// Whether `a` is less than `b`.
+pub fn Exact.below(a: Exact, b: Exact) -> bool { a.sub(b).is_neg() }
+
+pub fn Exact.same(a: Exact, b: Exact) -> bool { a.sub(b).is_zero() }
+
+/// `a` as a multiple of two to the power of `e`, which may be no more than its own exponent.
+fn Exact.scaled(a: Exact, e: i64) -> std.bigint.BigInt { a.m.shl((a.e - e).to_u64()) }

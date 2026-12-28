@@ -1,0 +1,56 @@
+/// A ball has to hold every number that can come out, however few digits it is worked out to.
+namespace nlipse.balls_tests
+
+fn exact(m: i64, e: i64) -> nlipse.Exact { nlipse.Exact { m: std.bigint.BigInt.from_i64(m), e } }
+
+/// Whether `a` is one of the numbers in `b`, stretched by `by`.
+fn holds(b: nlipse.Ball, a: nlipse.Exact, by: nlipse.Exact) -> bool {
+    // Nothing is known: that holds everything.
+    if b.e == nlipse.Ball.unknown().e { return true }
+    let off = a.sub(nlipse.Exact { m: b.m.clone(), e: b.e }.mul(by))
+    let error = nlipse.Exact { m: b.r.mul(by.m).abs(), e: b.e + by.e }
+    !error.below(if off.is_neg() { off.neg() } else { off })
+}
+
+/// A ball, and one of its numbers.
+fn some(mut rng: std.rand.Rng) -> (nlipse.Ball, nlipse.Exact) {
+    let (m, r, e) = (rng.below(4001).to_i64() - 2000, rng.below(4).to_i64(), rng.below(21).to_i64() - 10)
+    let at = m - r + rng.below((2 * r + 1).to_u64()).to_i64()
+    (nlipse.Ball { m: std.bigint.BigInt.from_i64(m), r: std.bigint.BigInt.from_i64(r), e }, exact(at, e))
+}
+
+test "sums, products and quotients of two balls hold those of their numbers" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let one = exact(1, 0)
+    for _ in 0..400u64 {
+        let ((a, x), (b, y)) = (some(mut rng), some(mut rng))
+        for bits in [4u64, 9, 30] {
+            assert holds(a.add(b, bits), x.add(y), one) && holds(a.sub(b, bits), x.sub(y), one) && holds(a.mul(b, bits), x.mul(y), one)
+            // x / y is in the ball if x is in the ball times y.
+            if !y.is_zero() { assert holds(a.div(b, bits), x, y) }
+        }
+    }
+}
+
+/// The digits of a number, `places` of them after the point, cut off. They come from tables.
+fn digits(b: nlipse.Ball, places: u32) -> str { b.m.mul(std.bigint.BigInt.from_u64(10).pow(places)).shr((-b.e).to_u64()).to_str() }
+
+test "powers of e and logarithms to 50 places" {
+    assert digits(nlipse.Ball.exact(exact(1, 0)).exp(256), 50) == "271828182845904523536028747135266249775724709369995"
+    assert digits(nlipse.Ball.exact(exact(-1, 0)).exp(256), 50) == "36787944117144232159552377016146086744581113103176"
+    assert digits(nlipse.Ball.exact(exact(2, 0)).ln(256), 50) == "69314718055994530941723212145817656807550013436025"
+    assert digits(nlipse.Ball.exact(exact(10, 0)).ln(256), 50) == "230258509299404568401799145468436420760110148862877"
+}
+
+test "with few digits a ball holds what many digits find" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let one = exact(1, 0)
+    for _ in 0..30u64 {
+        let x = exact(rng.below(1u64 << 40).to_i64() - (1i64 << 39), -(rng.below(45).to_i64()))
+        let fine = nlipse.Ball.exact(x).exp(400)
+        for bits in [20u64, 64, 130] { assert holds(nlipse.Ball.exact(x).exp(bits), nlipse.Exact { m: fine.m.clone(), e: fine.e }, one) }
+        let y = exact(rng.below(1u64 << 40).to_i64() + 1, rng.below(200).to_i64() - 120)
+        let deep = nlipse.Ball.exact(y).ln(400)
+        for bits in [20u64, 64, 130] { assert holds(nlipse.Ball.exact(y).ln(bits), nlipse.Exact { m: deep.m.clone(), e: deep.e }, one) }
+    }
+}

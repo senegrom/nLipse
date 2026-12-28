@@ -1,0 +1,194 @@
+/// A picture in pixels: the shades, the axes, the curves and the markers. The place of a value is the middle of its pixel.
+namespace nlipse
+
+/// Red, green, blue and opacity of each pixel, row by row from the top.
+pub struct Canvas { pub width: u64, pub height: u64, pub pixels: Vec<u8> }
+
+/// Some rows of it, from the row `top` on. `covered` is for `trace`, and has a 0 for each pixel before and after.
+struct Strip { width: u64, top: u64, height: u64, pixels: Vec<u8>, covered: Vec<f64> }
+
+@derive(Copy, Eq)
+pub struct Colour { pub red: u8, pub green: u8, pub blue: u8 }
+
+const WHITE: Colour = Colour { red: 255, green: 255, blue: 255 }
+const BLACK: Colour = Colour { red: 0, green: 0, blue: 0 }
+const AXES: Colour = Colour { red: 125, green: 125, blue: 125 }
+const FOCUS: Colour = Colour { red: 35, green: 90, blue: 210 }
+const SELECTED: Colour = Colour { red: 245, green: 145, blue: 20 }
+const LEAST: Colour = Colour { red: 210, green: 45, blue: 45 }
+const MOST: Colour = Colour { red: 15, green: 175, blue: 190 }
+
+/// The plot in pixels. Each processor draws some rows of it. A window shows the list of levels and the frame in front of the picture, so that
+/// these stay while it moves, and does not want them in it: then the plot is not `whole`.
+pub fn Plot.canvas(p: Plot, whole: bool = true) -> Canvas needs { std.tasks.Tasks } {
+    let (width, height) = (p.picture.xs.len(), p.picture.ys.len())
+    let c = Canvas { width, height, pixels: Vec.with_capacity(4 * width * height) }
+    for part in std.tasks.par_map_dynamic([top for top in 0..height if top % 64 == 0], 1, { top => p.strip(top, std.num.min(64, height - top), whole) }) { c.pixels.append_copy(part) }
+    c
+}
+
+/// The pixels of so many rows from the row `top` on.
+fn Plot.strip(p: Plot, top: u64, height: u64, whole: bool) -> Vec<u8> {
+    let (width, scale) = (p.picture.xs.len(), p.look.scale)
+    let c = Strip { width, top, height, pixels: Vec.with_capacity(4 * width * height), covered: Vec.filled(width * height, 0.0) }
+    if p.look.shaded && p.extent is .Some(e) {
+        let all = shades()
+        for row in top..top + height { c.pixels.append_copy(shaded(p.picture.rows[row], e, all)) }
+    } else {
+        c.pixels = Vec.filled(4 * width * height, 255)
+    }
+    let ((x, y), (right, bottom)) = (p.picture.pixel_of(0.0, 0.0), ((width - 1).to_f64(), (p.picture.ys.len() - 1).to_f64()))
+    // The axes are sharp, on whole pixels, and so is the frame.
+    if y >= 0.0 && y <= bottom { c.trace([line(0.0, y.round(), right, y.round())], AXES, 1.0) }
+    if x >= 0.0 && x <= right { c.trace([line(x.round(), 0.0, x.round(), bottom)], AXES, 1.0) }
+    for i in 0..p.curves.len() { c.trace(p.curves[i], level_colour(i, p.curves.len()), 1.25 * scale) }
+    for m in p.marks() { c.rounded_box((m.x, m.y), (m.radius, m.radius), m.radius, m.colour, 1.0, WHITE, scale) }
+    if !whole { return c.pixels }
+    if p.legend() is .Some(l) {
+        c.rounded_box(((l.left + l.width / 2.0) * scale, (l.top + l.height / 2.0) * scale), (l.width / 2.0 * scale, l.height / 2.0 * scale), 4.0 * scale, WHITE, 0.92, AXES, scale)
+        for row in 0..l.rows.len() {
+            let ((i, words), above) = (l.rows[row].clone(), l.top + 7.0 + ROW * row.to_f64())
+            c.trace([line((l.left + 7.0) * scale, (above + 7.0) * scale, (l.left + 25.0) * scale, (above + 7.0) * scale)], level_colour(i, p.curves.len()), 2.5 * scale)
+            c.trace(lettering(words, (l.left + 31.0) * scale, (above + 3.0) * scale, scale), BLACK, 1.1 * scale)
+        }
+    }
+    c.trace([Curve { points: [(0.0, 0.0), (right, 0.0), (right, bottom), (0.0, bottom), (0.0, 0.0)] }], BLACK, 1.0)
+    c.pixels
+}
+
+fn line(x0: f64, y0: f64, x1: f64, y1: f64) -> Curve { Curve { points: [(x0, y0), (x1, y1)] } }
+
+/// A number in strokes, 9 units high.
+fn lettering(text: str, x: f64, y: f64, scale: f64) -> Vec<Curve> {
+    let all: Vec<Curve> = []
+    for i in 0..text.len() {
+        // Pairs of a place across and one down, from the top left. A bar begins another stroke.
+        let strokes = match text.byte(i) {
+            '0' => "10 30 42 47 39 19 07 02 10"
+            '1' => "02 20 29"
+            '2' => "02 01 10 30 41 43 09 49"
+            '3' => "01 10 30 41 43 34 14|34 45 48 39 19 08"
+            '4' => "39 30 06 46"
+            '5' => "40 00 04 14 34 45 48 39 19 08"
+            '6' => "41 30 20 02 08 19 39 48 45 34 14 05"
+            '7' => "00 40 19"
+            '8' => "14 03 01 10 30 41 43 34 14 05 08 19 39 48 45 34"
+            '9' => "08 19 29 47 41 30 10 01 04 15 35 44"
+            'e' => "06 46 45 34 14 05 08 19 39 48"
+            '+' => "05 45|23 27"
+            '-' => "05 45"
+            _ => "18 19"
+        }
+        for stroke in std.text.split(strokes, "|") {
+            let points: Vec<(f64, f64)> = []
+            for pair in std.text.split(stroke, " ") { points.push((x + scale * (width_of(text[0..i]) + (pair.byte(0) - '0').to_f64()), y + scale * (pair.byte(1) - '0').to_f64())) }
+            all.push(Curve { points })
+        }
+    }
+    all
+}
+
+/// Where a place of the plane is in the picture, in pixels.
+fn Picture.pixel_of(p: Picture, x: f64, y: f64) -> (f64, f64) {
+    let (last_x, last_y) = (p.xs.len() - 1, p.ys.len() - 1)
+    ((x - p.xs[0]) / (p.xs[last_x] - p.xs[0]) * last_x.to_f64(), (y - p.ys[0]) / (p.ys[last_y] - p.ys[0]) * last_y.to_f64())
+}
+
+/// The shades from the least value shown to the largest, from white to dark green.
+fn shades() -> Vec<Colour> { [Colour { red: shade(i, 0.0), green: shade(i, 100.0), blue: shade(i, 0.0) } for i in 0..256u64] }
+
+/// The pixels of a row.
+fn shaded(row: Vec<f64>, e: Extent, all: Vec<Colour>) -> Vec<u8> {
+    let pixels: Vec<u8> = Vec.with_capacity(4 * row.len())
+    for value in row {
+        let colour = all[e.shade_of(value)]
+        pixels.push(colour.red)
+        pixels.push(colour.green)
+        pixels.push(colour.blue)
+        pixels.push(255)
+    }
+    pixels
+}
+
+fn shade(i: u64, end: f64) -> u8 { (255.0 + (end - 255.0) * (i.to_f64() / 255.0)).round().to_u8() }
+
+/// From blue for the lowest level over green and yellow to red for the highest.
+pub fn level_colour(i: u64, count: u64) -> Colour {
+    if count < 2 { return BLACK }
+    // The hue in sixths of its circle. In each sixth one of the three colours goes from one end to the other, and the other two stay.
+    let hue = 3.96 * (1.0 - i.to_f64() / (count - 1).to_f64())
+    let part = hue - hue.floor()
+    let (low, high, falling, rising) = (0.72f64 * 0.15, 0.72f64, 0.72 * (1.0 - 0.85 * part), 0.72 * (0.15 + 0.85 * part))
+    let (red, green, blue) = [(high, rising, low), (falling, high, low), (low, high, rising), (low, falling, high)][hue.floor().to_u64()]
+    Colour { red: (red * 255.0).round().to_u8(), green: (green * 255.0).round().to_u8(), blue: (blue * 255.0).round().to_u8() }
+}
+
+/// Covers a part of a pixel with a colour.
+fn Strip.cover(mut c: Strip, x: u64, y: u64, colour: Colour, part: f64) {
+    let at = 4 * (y * c.width + x)
+    c.pixels[at] = mixed(c.pixels[at], colour.red, part)
+    c.pixels[at + 1] = mixed(c.pixels[at + 1], colour.green, part)
+    c.pixels[at + 2] = mixed(c.pixels[at + 2], colour.blue, part)
+}
+
+fn mixed(old: u8, new: u8, part: f64) -> u8 { (old.to_f64() + (new.to_f64() - old.to_f64()) * part).round().to_u8() }
+
+/// A number, or the nearer end of the range from 0 to 1. Of no number it makes 0.
+@inline
+fn within_one(part: f64) -> f64 { if part > 1.0 { 1.0 } else if part > 0.0 { part } else { 0.0 } }
+
+/// The first pixel that something from `from` to `to` touches, and the one after the last, of `count` in a row.
+fn touched(from: f64, to: f64, count: u64) -> (u64, u64) {
+    let last = count.to_f64() - 1.0
+    if !(to >= 0.0 && from <= last) { return (0, 0) }
+    (std.f64.max(from, 0.0).ceil().to_u64(), std.f64.min(to, last).floor().to_u64() + 1)
+}
+
+/// Draws lines of one colour, so many pixels wide. How much of a pixel a line covers follows from the distance of its middle. Where
+/// pieces meet, the one that covers more counts.
+fn Strip.trace(mut c: Strip, curves: Vec<Curve>, colour: Colour, width: f64) {
+    let (reach, above, found) = (width / 2.0 + 0.5, c.top.to_f64(), Vec.new<(u64, u64)>())
+    for curve in curves {
+        for i in 1..curve.points.len() {
+            let (a, b) = (curve.points[i - 1], curve.points[i])
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+            let square = dx * dx + dy * dy
+            let (top, bottom) = touched(std.f64.min(a.1, b.1) - above - reach, std.f64.max(a.1, b.1) - above + reach, c.height)
+            if top >= bottom { continue }
+            let (left, right) = touched(std.f64.min(a.0, b.0) - reach, std.f64.max(a.0, b.0) + reach, c.width)
+            for y in top..bottom {
+                for x in left..right {
+                    let (from_x, from_y) = (x.to_f64() - a.0, y.to_f64() + above - a.1)
+                    let along = within_one((from_x * dx + from_y * dy) / square)
+                    let (off_x, off_y) = (from_x - along * dx, from_y - along * dy)
+                    let part = within_one(reach - (off_x * off_x + off_y * off_y).sqrt())
+                    let at = y * c.width + x
+                    if part <= c.covered[at] { continue }
+                    if c.covered[at] == 0.0 { found.push((x, y)) }
+                    c.covered[at] = part
+                }
+            }
+        }
+    }
+    for (x, y) in found {
+        let part = std.mem.take(mut c.covered[y * c.width + x])
+        c.cover(x, y, colour, part)
+    }
+}
+
+/// A box with round corners, or a disc if it is nothing but corners. `half` is half its width and height.
+fn Strip.rounded_box(mut c: Strip, middle: (f64, f64), half: (f64, f64), radius: f64, fill: Colour, opacity: f64, rim: Colour, rim_width: f64) {
+    let (left, right) = touched(middle.0 - half.0 - rim_width, middle.0 + half.0 + rim_width, c.width)
+    let above = c.top.to_f64()
+    let (top, bottom) = touched(middle.1 - above - half.1 - rim_width, middle.1 - above + half.1 + rim_width, c.height)
+    for y in top..bottom {
+        for x in left..right {
+            // How far outside the edge the pixel is, and below 0 how far inside.
+            let (dx, dy) = ((x.to_f64() - middle.0).abs() - half.0 + radius, (y.to_f64() + above - middle.1).abs() - half.1 + radius)
+            let (over_x, over_y) = (std.f64.max(dx, 0.0), std.f64.max(dy, 0.0))
+            let outside = (over_x * over_x + over_y * over_y).sqrt() + std.f64.min(std.f64.max(dx, dy), 0.0) - radius
+            c.cover(x, y, fill, opacity * within_one(0.5 - outside))
+            c.cover(x, y, rim, within_one(rim_width / 2.0 + 0.5 - outside.abs()))
+        }
+    }
+}
