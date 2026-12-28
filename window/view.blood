@@ -11,6 +11,8 @@ fn draw(_id: Win, s: State, mut v: ui.View<Msg>) {
             }
             status(s, mut v)
         }
+        // On Windows the package calls the key Ctrl `cmd`. A number that is being typed has an undo of its own.
+        v.key(.Char { ch: 122 }, ui.Mods { cmd: true }, .Undo)
         if s.families_open { families(s, mut v) }
         dialog(s, mut v)
     }
@@ -108,11 +110,12 @@ fn controls(s: State, mut v: ui.View<Msg>) {
     v.row("exports", ui.Box { gap: 8.0 }) { mut v =>
         ui.kit.button(mut v, "png", "Export PNG\u{2026}", ui.kit.ButtonStyle {}, theme, .Ask { what: .Png })
         ui.kit.button(mut v, "svg", "Export SVG\u{2026}", ui.kit.ButtonStyle {}, theme, .Ask { what: .Svg })
+        ui.kit.button(mut v, "undo", "Undo", ui.kit.ButtonStyle { disabled: s.past.is_empty() }, theme, .Undo)
     }
     v.text("help", HELP, s.quiet(mut v))
 }
 
-const HELP: str = "Blue: foci, the selected one orange.\nRed: minimum. Cyan: maximum.\nLeft button: add a focus, or move one\nRight button: remove a focus\nMiddle button: move the plane. Wheel: zoom\nArrow keys: move the selected focus\nShift and arrow keys: in small steps\nDelete: remove the selected focus"
+const HELP: str = "Blue: foci, the selected one orange.\nRed: minimum. Cyan: maximum.\nLeft button: add a focus, or move one\nRight button: remove a focus\nMiddle button: move the plane. Wheel: zoom\nArrow keys: move the selected focus\nShift and arrow keys: in small steps\nDelete: remove the selected focus. Ctrl+Z: undo"
 
 fn State.family_number(s: State) -> u64 {
     for i in 0..nlipse.FAMILIES.len() { if nlipse.FAMILIES[i].1 == s.setup.family { return i } }

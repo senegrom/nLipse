@@ -1,7 +1,7 @@
 /// The mathematics of nLipse and its pictures, without a window.
 Package {
     name: "nlipse"
-    version: "1.0.0"
+    version: "1.1.0"
     entry: "nlipse.against.main"
     deps: [Dep { name: "image", source: .Blood }]
 }

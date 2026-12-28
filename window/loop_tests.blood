@@ -114,6 +114,7 @@ test "setups and pictures go into files and come back" {
         let picture = image.decode(std.sys.Fs.read("a.png")?, image.Caps.default())?
         assert picture.w == 300 && picture.h == 200
         assert told(carried_out(s, .Load, "none.properties")) == "The setup was not loaded: none.properties\nThere is no such file or folder"
+        assert told(carried_out(s, .Load, "C:\\a folder\\none.properties")) == "The setup was not loaded: none.properties\nThere is no such file or folder"
         assert reason(.Denied) != reason(.NotFound) && reason(.Denied).contains("permit")
         std.sys.write_text("other.properties", "colour=red")?
         std.sys.write_text("long.txt", std.text.repeat("a", 2_000_000))?
