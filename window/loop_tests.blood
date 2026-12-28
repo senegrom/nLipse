@@ -1,0 +1,145 @@
+/// The whole program with a window that nobody sees: the loop, the thread that computes, and answers in place of the dialogs of Windows.
+namespace nlipse_window
+
+layer Outside.Answers: Outside {
+    fn file(_window: u64, what: Ask) -> Option<str> { if what is .Png { .Some("answer.png") } else { .None } }
+    fn dark() -> bool { false }
+    fn enlarge(_window: u64) {}
+}
+
+/// Goes on until something is so, but for `most` rounds at most. The number of rounds it took.
+fn rounds(mut r: ui.app.Runner<Win, Msg>, mut s: State, orders: std.sync.Channel<Job>, finished: std.sync.Channel<Option<Done>>, newest: std.sync.Atomic<u64>, most: u64, done: |State| -> bool) -> u64 needs { ui.WindowHost, Outside, std.sys.Fs, std.tasks.Tasks } {
+    for i in 0..most { if done(s) || !turn(mut r, mut s, orders, finished, newest) { return i } }
+    most
+}
+
+fn press(mut r: ui.app.Runner<Win, Msg>, kind: u32, mods: u32, x: f32, y: f32) needs { ui.WindowHost } {
+    let _ = r.with_window(.Main) { mut w => { let _ = w.post_event(kind, mods, (x * 16.0).to_i32(), (y * 16.0).to_i32()) } }
+}
+
+@timeout(ms: 240000)
+test "the loop: the first picture, a drag, a file, and closing" {
+    provide { ui.WindowHost, Bell, std.tasks.PoolTasks, std.sys.MemFs, Outside.Answers } {
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = State.new(nlipse.Setup.first())
+        let (orders, finished, newest) = (std.sync.Channel.new<Job>(0), std.sync.Channel.new<Option<Done>>(0), std.sync.Atomic.new<u64>(0))
+        r.wake_now()
+        scope {
+            let worker = fork { work(orders, finished, newest) }
+            let _ = rounds(mut r, mut s, orders, finished, newest, 20, { s => !s.image.is_none() && !s.stale && !s.busy })
+            assert !s.image.is_none() && s.frame is .Some(f) && f.width == 900 && f.height == 794
+            assert s.rows == FEWEST_ROWS && s.rolled is .Some(_)
+            // The levels suit the picture.
+            assert !s.levels.fit_due && s.levels.asked == s.levels.shown && s.levels.shown.0 > 4.0 && s.levels.shown.1 < 20.0
+            let _ = turn(mut r, mut s, orders, finished, newest)
+            // A focus is grabbed beside its middle, and follows.
+            let (x, y) = s.now().pixel(2.0, 0.0)
+            press(mut r, ui.engine.EV_DOWN, 0, x.to_f32() + 3.0, y.to_f32())
+            for i in 0..20u64 {
+                press(mut r, ui.engine.EV_MOVE, 0, x.to_f32() + 3.0 + i.to_f32() * 5.0, y.to_f32() - i.to_f32() * 8.0)
+                let _ = rounds(mut r, mut s, orders, finished, newest, 1, { _ => false })
+            }
+            assert s.hold is .Focus { i, .. } && i == 0 && s.selected == .Some(0)
+            press(mut r, ui.engine.EV_UP, 0, x.to_f32() + 98.0, y.to_f32() - 152.0)
+            let _ = rounds(mut r, mut s, orders, finished, newest, 20, { s => s.hold is .Nothing && !s.stale && !s.busy })
+            let to = s.now().pixel(s.setup.foci[0].x, s.setup.foci[0].y)
+            assert (to.0 - x - 95.0).abs() <= 1.0 && (to.1 - y + 152.0).abs() <= 1.0
+            let _ = turn(mut r, mut s, orders, finished, newest)
+            // A file gets what the picture shows once nothing moves any more.
+            assert r.send(mut s, .Main, .Ask { what: .Png }, on)
+            s.restless = true
+            r.wake_now()
+            let _ = turn(mut r, mut s, orders, finished, newest)
+            assert s.message.is_empty()
+            s.restless = false
+            let _ = rounds(mut r, mut s, orders, finished, newest, 5, { s => !s.message.is_empty() })
+            assert s.message == "Saved answer.png" && s.trouble is .None
+            press(mut r, ui.engine.EV_QUIT, 0, 0.0, 0.0)
+            assert rounds(mut r, mut s, orders, finished, newest, 9, { _ => false }) < 9
+            newest.store(std.u64.MAX, .Relaxed)
+            orders.close()
+            worker.join_ok()
+        }
+        orders.release()
+        finished.release()
+        let file = image.decode(std.sys.Fs.read("answer.png")?, image.Caps.default())?
+        assert file.w == 900 && file.h == 794
+    }
+}
+
+test "a picture that is being made is unwanted only while nothing moves, and only pictures wait for it" {
+    provide { ui.WindowHost, Bell, std.tasks.PoolTasks, std.sys.MemFs, Outside.Answers } {
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = State.new(nlipse.Setup.first())
+        let (orders, finished, newest) = (std.sync.Channel.new<Job>(0), std.sync.Channel.new<Option<Done>>(0), std.sync.Atomic.new<u64>(0))
+        r.wake_now()
+        // Nobody works here, so the first picture never comes.
+        let _ = rounds(mut r, mut s, orders, finished, newest, 5, { s => s.busy })
+        s.restless = true
+        s.stale = true
+        s.ordered = 0
+        s.ask = .Some(.Load)
+        r.wake_now()
+        let _ = turn(mut r, mut s, orders, finished, newest)
+        assert s.orders == 1 && newest.load(.Relaxed) == 1 && s.ask is .None && s.notes() == "Computing the plot\u{2026}"
+        // Its values are not wanted any more either.
+        s.setup.foci[0].x = 1.0
+        s.restless = false
+        s.ask = .Some(.Png)
+        r.wake_now()
+        let _ = turn(mut r, mut s, orders, finished, newest)
+        assert s.orders == 1 && newest.load(.Relaxed) == 2 && s.ask is .Some(_)
+        orders.close()
+        orders.release()
+        finished.release()
+    }
+}
+
+fn told(m: Msg) -> str { match m { .Said { message } => message.clone(), .Failed { title, message } => "$title: $message", .Loaded { .. } => "loaded", _ => "?" } }
+
+test "setups and pictures go into files and come back" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let s = State.new(nlipse.Setup { family: .Gaussian, ..nlipse.Setup.first() })
+        s.area = Area { w: 300, h: 200, across: 1.0, down: 1.0 }
+        s.orders = 1
+        s.stale = false
+        if s.job(0).done(std.sync.Atomic.new<u64>(1)) is .Some(done) { s.shows(ui.ImageId.none(), move done) }
+        assert told(carried_out(s, .Save, "a.properties")) == "Saved a.properties"
+        let .Loaded { setup, .. } = carried_out(s, .Load, "a.properties") else { assert false; return }
+        assert setup == s.kept() && setup.family == .Gaussian
+        assert told(carried_out(s, .Svg, "a.svg")) == "Saved a.svg, without the shades" && std.sys.Fs.read_text("a.svg")?.contains("<title>nLipse — Gaussian radial-basis field</title>")
+        assert told(carried_out(s, .Png, "a.png")) == "Saved a.png"
+        let picture = image.decode(std.sys.Fs.read("a.png")?, image.Caps.default())?
+        assert picture.w == 300 && picture.h == 200
+        assert told(carried_out(s, .Load, "none.properties")) == "The setup was not loaded: none.properties\nThere is no such file or folder"
+        assert reason(.Denied) != reason(.NotFound) && reason(.Denied).contains("permit")
+        std.sys.write_text("other.properties", "colour=red")?
+        std.sys.write_text("long.txt", std.text.repeat("a", 2_000_000))?
+        assert told(carried_out(s, .Load, "long.txt")) == "The setup was not loaded: long.txt\nThis is not a setup of nLipse"
+        // What is refused leaves everything as it was.
+        let (c, before) = (ui.Cmds.new<Msg>(), s.kept())
+        on(mut s, carried_out(s, .Load, "other.properties"), mut c)
+        assert s.trouble == .Some(("The setup was not loaded", "other.properties\nThis is not a setup of nLipse")) && s.kept() == before && !s.stale
+        std.sys.Fs.write("binary", [0xff, 0xfe, 0xff])?
+        assert told(carried_out(s, .Load, "binary")) == "The setup was not loaded: binary\nThis is not a text file (UTF-8)"
+    }
+}
+
+test "the session is kept in its own folder, and the one of the Java version serves at the first start" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("APPDATA", "C:\\data")
+        std.sys.Env.Test.set("USERPROFILE", "C:\\me")
+        assert last_session().text() == nlipse.Setup.first().text()
+        std.sys.Fs.make_dir_all("C:\\me")?
+        std.sys.write_text("C:\\me\\.nlipse-session.properties", nlipse.Setup { family: .Median, ..nlipse.Setup.first() }.text())?
+        assert last_session().family == .Median
+        let s = State.new(nlipse.Setup { family: .Range, ..nlipse.Setup.first() })
+        keep_session(s)
+        assert last_session().family == .Range && std.sys.Fs.read_text("C:\\data\\nLipse\\session.properties")? == s.kept().text()
+        // A damaged one keeps nobody out.
+        std.sys.write_text("C:\\data\\nLipse\\session.properties", "nonsense")?
+        assert last_session().family == .Median
+    }
+}

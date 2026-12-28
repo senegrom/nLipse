@@ -1,0 +1,124 @@
+name: nLipse
+
+# Tests nLipse, builds the program, and starts that on another machine. For a tag
+# such as v1.0.0 it publishes the program as a release, with the tag's message as
+# its text.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nlipse-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  FOLDER: nlipse-windows-x86_64
+
+jobs:
+  build:
+    name: Test and build
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # From its release, checked against the SHA-256 pinned here. It works with
+      # the Clang and the linker of this machine.
+      - name: Set up Blood
+        run: |
+          version=0.0.25 sum=5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914
+          file=blood-$version-windows-x86_64.zip
+          grep -q "toolchain: \"$version\"" workspace.blood
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 -o "$file" "https://github.com/anomalyco/blood/releases/download/v$version/$file"
+          echo "$sum  $file" | sha256sum --check
+          mkdir blood
+          # Windows' own tar reads ZIP files, unlike Git Bash's.
+          /c/Windows/System32/tar.exe -xf "$file" -C blood
+          echo "$PWD/blood/bin" >> "$GITHUB_PATH"
+      # The window and the pictures are packages of their own. package.lock says which ones.
+      - name: Fetch Blood's packages
+        run: blood pkg fetch
+      - name: Test
+        run: blood test
+      - name: Build
+        # For processors without AVX2 too, and as fast. It needs SSE4.2, which nearly every PC since 2012 has.
+        run: BLOOD_CPU=x86-64-v2 blood build --release nlipse_window.main -o nlipse.exe
+      - name: Pack
+        run: |
+          mkdir "$FOLDER"
+          cp nlipse.exe LICENSE "$FOLDER/"
+          for text in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do cp "$RUNNER_TEMP/blood/$text" "$FOLDER/blood-$text"; done
+          printf '%s\r\n' "nLipse for Windows: start nlipse.exe." \
+            'It is not signed, so Windows asks before the first start: "More info", then "Run anyway".' \
+            "Its source code: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" \
+            "Its licence is AGPL-3.0, see LICENSE. The files blood-* are the licences of the library parts." > "$FOLDER/README.txt"
+          # This machine has the DLL, but a Windows of its own does not.
+          if grep -qai vcruntime "$FOLDER/nlipse.exe"; then exit 1; fi
+          7z a "$FOLDER.zip" "$FOLDER"
+          ls -l "$FOLDER"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ env.FOLDER }}
+          path: ${{ env.FOLDER }}.zip
+          if-no-files-found: error
+
+  try:
+    name: Start it
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ env.FOLDER }}
+      - run: 7z x "$FOLDER.zip"
+      - name: Open the window, look at it, and close it
+        shell: pwsh
+        run: ./try.ps1 "$env:FOLDER"
+      # Most of all if something went wrong.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: window
+          path: window.png
+
+  publish:
+    name: Publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: try
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ env.FOLDER }}
+      - name: Publish the version that the tag names
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep -q "version: \"${GITHUB_REF_NAME#v}\"" window/package.blood
+          sha256sum "$FOLDER.zip" > SHA256SUMS.txt
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag" --jq .message | tail -n +3 > notes.md
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "nLipse ${GITHUB_REF_NAME#v}" --notes-file notes.md "$FOLDER.zip" SHA256SUMS.txt

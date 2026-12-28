@@ -1,0 +1,49 @@
+/// Photographs the window without opening one: with a setup, at a scale of the display, light or dark, and with something open.
+///
+///     blood run nlipse_window.photo.main -- FILE.png WIDTH HEIGHT PERCENT light|dark [families|trouble|foci] [SETUP]
+namespace nlipse_window.photo
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    let size = [std.num.parse_u64(args[i]) ?? 0 for i in 1..4u64]
+    let s = nlipse_window.State.new(if args.len() > 6 { nlipse.Setup.read(std.sys.Fs.read_text(args[6])?) ?? nlipse.Setup.first() } else { nlipse.Setup.first() })
+    s.dark = args[4] == "dark"
+    let state = if args.len() > 5 { args[5].clone() } else { "" }
+    if state == "families" { s.families_open = true }
+    if state == "trouble" { s.trouble = .Some(("The setup was not loaded", "C:\\plots\\old.properties\nfocus.0.x: '1,5' is not a number, the decimal sign is a point")) }
+    if state == "foci" { s.selected = .Some(1) }
+    provide { ui.WindowHost, std.tasks.PoolTasks } {
+        let scale = size[2].to_f64().to_f32() / 100.0
+        let (w, h) = ((size[0].to_f64().to_f32() / scale).round(), (size[1].to_f64().to_f32() / scale).round())
+        let hidden = ui.Window.open(w, h, "", s.theme(), .Headless { scale: if size[2] > 160 { .Retina2x } else { .Scale1x } })
+        if !hidden.is_open() { return 2 }
+        defer hidden.close()
+        let _ = hidden.set_ui_scale(if size[2] > 160 { size[2] * 5 } else { size[2] * 10 })
+        s.area = nlipse_window.area_of(ui.Size { w, h }, hidden.pixel_size())
+        s.stale = false
+        if s.job(0).done(std.sync.Atomic.new<u64>(0)) is .Some(done) {
+            let image = hidden.upload_image(done.pixels, done.frame.width, done.frame.height)
+            s.shows(image, move done)
+        }
+        s.mouse = .Some((200.0, 300.0))
+        let scene = ui.Scene.new<nlipse_window.Msg>(w, h)
+        scene.prefer(.Instant)
+        let kind = scene.step_host_with(s, mut hidden, { s, mut v => nlipse_window.draw(.Main, s, mut v) })
+        while s.arrange(mut scene) {
+            scene.invalidate()
+            kind = scene.step_host_with(s, mut hidden, { s, mut v => nlipse_window.draw(.Main, s, mut v) })
+        }
+        let _ = hidden.present_offscreen(mut scene, kind, false)
+        let all: Vec<u8> = Vec.filled(hidden.pixel_size().byte_len(), 0)
+        let _ = hidden.read_pixels(mut all)
+        // Blue comes first there.
+        for i in 0..all.len() / 4 {
+            let blue = all[4 * i]
+            all[4 * i] = all[4 * i + 2]
+            all[4 * i + 2] = blue
+        }
+        let real = hidden.pixel_size()
+        std.sys.Fs.write(args[0], image.png_encode(image.Image { w: real.w, h: real.h, pixels: move all }) ?? [])?
+    }
+    0
+}

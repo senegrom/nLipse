@@ -1,0 +1,210 @@
+/// The fields in doubles, for pictures: each value with a bound on how far off it is.
+///
+/// A step in doubles is off by no more than STEP of its result, and exp, ln, expm1 and log1p by two. The counts of steps below are added
+/// up from that, mostly with a step or more to spare. A good double is neither so small nor so large that digits get lost. The foci are
+/// those of a [[Field]] that count; where only the size of a weight matters, it is positive. Beside them stand the squares of their
+/// distances.
+namespace nlipse
+
+/// A value, and how far off it is at most. Where doubles do not reach, the bound is infinite or no number. Of a true value below 1e-300 only
+/// the sign is right, whatever the bound says.
+@derive(Copy)
+struct Rough { value: f64, error: f64 }
+
+/// Nothing is known about the value.
+const UNKNOWN: Rough = Rough { value: 0.0, error: std.f64.INFINITY }
+
+/// As good as a picture needs it: right to 24 binary digits, and so with the right sign.
+@inline
+fn Rough.holds(r: Rough) -> bool { r.error <= r.value.abs() * 5.960464477539063e-8 && r.error < std.f64.INFINITY }
+
+/// A value that may be off by so many steps of something of this size. There is no bound near the smallest doubles, which have fewer
+/// digits, nor near the largest.
+@inline
+fn Rough.of(value: f64, steps: f64, size: f64) -> Rough { if size > 1e-280 && size < 1e300 { Rough { value, error: steps * size * STEP } } else { UNKNOWN } }
+
+/// The squares of the distances of a place from all foci, each off by 4 steps. False if one of them is no good double. In the place of a
+/// focus it is exactly 0.
+@inline
+fn squares_into(mut room: Vec<f64>, foci: [Focus], x: f64, y: f64) -> bool {
+    room.clear()
+    let good = true
+    for f in foci {
+        let (dx, dy) = (x - f.x, y - f.y)
+        let square = dx * dx + dy * dy
+        good = good && square < 1e270 && (square > 1e-270 || (dx == 0.0 && dy == 0.0))
+        room.push(square)
+    }
+    good
+}
+
+/// The sum of what one step, `term`, makes of each weight and distance.
+@inline
+fn rough_sum(foci: [Focus], squares: [f64], term: (f64, f64) -> f64) -> Rough {
+    let (sum, size) = (0.0f64, 0.0f64)
+    for i in 0..foci.len {
+        let one = term(foci[i].weight, squares[i].sqrt())
+        sum += one
+        size += one.abs()
+    }
+    // 4 steps of each term, and one for each addition.
+    Rough.of(sum, foci.len.to_f64() + 4.0, size)
+}
+
+fn rough_cassini(foci: [Focus], squares: [f64]) -> Rough {
+    let (sum, size, weights) = (0.0f64, 0.0f64, 0.0f64)
+    for i in 0..foci.len {
+        let term = foci[i].weight * 0.5 * squares[i].ln()
+        sum += term
+        size += term.abs()
+        weights += foci[i].weight.abs()
+    }
+    // How far off the logarithm is: half the logarithm of a square by 2 steps of 1, whatever its size, and by 3 of its own. Near a
+    // distance of 1 those 2 are used up, so the 1.01 below is all there is to spare.
+    let off = (2.0 * weights + (foci.len.to_f64() + 4.0) * size) * STEP
+    let value = sum.exp()
+    // Beyond the doubles it is infinite or 0.0 for certain.
+    if sum - off > 709.79 || sum + off < -745.2 { return Rough { value, error: 0.0 } }
+    if off < 0.001 { Rough { value, error: value * (1.01 * off + 3.0 * STEP) } } else { UNKNOWN }
+}
+
+/// What the bell curves of a field have in common.
+@derive(Copy)
+struct Bells {
+    /// The width, or no number if its square is no good double.
+    width: f64
+    /// 1 / (2 width^2), or the largest double, so that it leaves a distance of 0 alone.
+    narrow: f64
+    /// The sum of all weights.
+    weights: Pair
+    /// Whether all weights are above 0, or all below.
+    one_sign: bool
+    /// How much the sum can lose where curves are too low for all digits of a double, or for any.
+    lost: f64
+}
+
+/// The sum of the bell curves.
+fn rough_gaussian(foci: [Focus], squares: [f64], bells: Bells) -> Rough {
+    // It starts from -0.0, because 0.0 and negative zeros add up to 0.0.
+    let (sum, size, count) = (-0.0f64, 0.0f64, foci.len.to_f64())
+    for i in 0..foci.len {
+        let part = squares[i] * bells.narrow
+        let term = foci[i].weight * (-part).exp()
+        sum += term
+        // 7 steps of the exponent: 4 of the square, 2 of `narrow` and 1 of their product.
+        if part < 1000.0 { size += term.abs() * (7.0 * part + count + 4.0) }
+    }
+    let error = size * STEP + bells.lost
+    // Where all weights have the same sign, the sum has it too, however small it is.
+    if bells.one_sign && sum.abs() + error < 1e-300 { Rough { value: sum, error: 0.0 } } else { Rough { value: sum, error } }
+}
+
+/// The mean difference of two weighted distances, which come in ascending order: each counts once for every one below it, and is taken
+/// off for every one above.
+fn rough_hyperbola(sorted: [f64]) -> Rough {
+    let (count, sum, size) = (sorted.len.to_f64(), 0.0f64, 0.0f64)
+    let times = 1.0 - count
+    for far in sorted {
+        sum += times * far
+        size += far.abs()
+        times += 2.0
+    }
+    // Each distance counts `count - 1` times at most. It is off by 5 steps with its factor, and by one for each addition.
+    Rough.of(2.0 * sum / (count * (count - 1.0)), 2.0 * (count + 8.0) / count, size)
+}
+
+// From here on a family sees only the weighted distances, each off by 4 steps.
+
+/// The smallest and the largest.
+@inline
+fn extremes(distances: [f64]) -> (f64, f64) {
+    let (least, most) = (std.f64.INFINITY, 0.0f64)
+    for far in distances {
+        if far < least { least = far }
+        if far > most { most = far }
+    }
+    (least, most)
+}
+
+fn rough_nearest(distances: [f64]) -> Rough { let least = extremes(distances).0; Rough.of(least, 5.0, least) }
+
+fn rough_farthest(distances: [f64]) -> Rough { let most = extremes(distances).1; Rough.of(most, 5.0, most) }
+
+fn rough_range(distances: [f64]) -> Rough {
+    let (least, most) = extremes(distances)
+    Rough.of(most - least, 10.0, most)
+}
+
+/// The distance in the middle, or the mean of the two in the middle. They come in ascending order.
+fn rough_median(sorted: [f64]) -> Rough {
+    let half = sorted.len / 2
+    let value = if sorted.len % 2 == 1 { sorted[half] } else { sorted[half - 1] / 2.0 + sorted[half] / 2.0 }
+    Rough.of(value, 6.0, value)
+}
+
+/// The square root of the sum of the squares, or of their mean if `parts` says how many there are.
+fn rough_quadratic(distances: [f64], parts: f64) -> Rough {
+    let most = extremes(distances).1
+    let sum = 0.0f64
+    // Relative to the largest one: so no square is too large, and one that is too small does not count.
+    for far in distances { let share = far / most; sum += share * share }
+    let value = most * (sum / parts).sqrt()
+    // The squares are off by 11 steps and their sum by one more for each, of which the root takes half.
+    Rough.of(value, distances.len.to_f64() + 17.0, value)
+}
+
+fn rough_mean(distances: [f64]) -> Rough {
+    let sum = 0.0f64
+    for far in distances { sum += far }
+    let mean = sum / distances.len.to_f64()
+    Rough.of(mean, distances.len.to_f64() + 5.0, mean)
+}
+
+/// The `p`-th root of the mean of the `p`-th powers of the distances; for a `p` of 0 the geometric mean.
+fn rough_power_mean(mut distances: [f64], p: f64) -> Rough {
+    if p == 1.0 { return rough_mean(distances) }
+    if p == 2.0 { return rough_quadratic(distances, distances.len.to_f64()) }
+    if p.is_infinite() { return if p > 0.0 { rough_farthest(distances) } else { rough_nearest(distances) } }
+    let (least, most) = extremes(distances)
+    // Their quotient has to be a good double as well. In the place of a focus its share is nothing, but a distance that is too small for a
+    // double looks the same and would count for a small power.
+    if !((least > most * 1e-300 && least > 1e-280 || least == 0.0 && p >= 0.25 && most > 1e-100) && most < 1e300) { return UNKNOWN }
+    // What an even smaller power changes does not count, and 0 can not be divided by.
+    let p = if p.abs() < 1e-20 { 1e-20 } else { p }
+    // Relative to the distance that counts most every power is at most 1.
+    let (count, far) = (distances.len.to_f64(), if p > 0.0 { most } else { least })
+    let (sum, spread) = (0.0f64, 0.0f64)
+    for one in mut distances {
+        one = (one / far).ln()
+        spread = std.f64.max(spread, one.abs())
+    }
+    if p.abs() * spread > 0.5 {
+        for one in distances { sum += (p * one).exp() }
+        let value = far * ((sum / count).ln() / p).exp()
+        // By 8 steps, and by (2.1 count + 3 ln count + 1) / |p|: a term e^-x is off by 3x + 2 steps, and x e^-x is never more than 1 / e.
+        return Rough.of(value, 9.0 + 8.0 * count / p.abs(), value)
+    }
+    // What the powers fall short of 1 is all of one sign, so nothing cancels.
+    for one in distances { sum += (p * one).expm1() }
+    let value = far * ((sum / count).log1p() / p).exp()
+    // By 8 steps and (1.3 count + 9) spread.
+    Rough.of(value, (2.0 * count + 20.0) * spread + 50.0, value)
+}
+
+/// The smallest weighted distance, or the largest, blurred by the temperature.
+fn rough_smooth(distances: [f64], temperature: f64, nearest: bool) -> Rough {
+    let (least, most) = extremes(distances)
+    let (count, spread) = (distances.len.to_f64(), (most - least) / temperature)
+    // What an even higher temperature changes does not count.
+    if spread <= 1e-20 { return rough_mean(distances) }
+    let (sum, sign, first) = (0.0f64, if nearest { -1.0f64 } else { 1.0 }, if nearest { least } else { most })
+    if spread <= 0.5 {
+        // Again all of one sign.
+        for far in distances { sum += (sign * (far - first) / temperature).expm1() }
+        // By 1.3 count + 13 steps of the largest distance: 4 for the distances themselves, and the rest is of their differences.
+        return Rough.of(first + sign * temperature * (sum / count).log1p(), 3.0 * count + 31.0, most)
+    }
+    for far in distances { sum += (sign * (far - first) / temperature).exp() }
+    // By 5 steps of `first` and 3.2 count + 4 ln count of the temperature.
+    Rough.of(first + sign * temperature * (sum / count).ln(), 1.0, (8.0 * count + 7.0) * first + count * (count + 7.0) * temperature)
+}

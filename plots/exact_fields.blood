@@ -1,0 +1,105 @@
+/// The fields that come down to a sum of square roots, rounded correctly.
+namespace nlipse
+
+@derive(Copy, Eq)
+pub struct Focus { pub x: f64, pub y: f64, pub weight: f64 }
+
+/// The weight of a focus, and the square of its distance from a place.
+struct Pull { weight: Exact, square: Exact }
+
+fn pulls(foci: Vec<Focus>, x: f64, y: f64, all: bool) -> Vec<Pull> {
+    let (at_x, at_y) = (Exact.of(x), Exact.of(y))
+    let found: Vec<Pull> = []
+    for f in foci {
+        if f.weight == 0.0 && !all { continue }
+        let (dx, dy) = (at_x.sub(Exact.of(f.x)), at_y.sub(Exact.of(f.y)))
+        found.push(Pull { weight: Exact.of(f.weight), square: dx.mul(dx).add(dy.mul(dy)) })
+    }
+    found
+}
+
+/// The square of the weighted distance.
+fn Pull.size(p: Pull) -> Exact { p.weight.mul(p.weight).mul(p.square) }
+
+fn root(over: Exact) -> Root { Root { minus: false, over: over.clone(), under: Exact.of(1.0) } }
+
+/// The foci at the same distance count as one with the sum of their weights. What cancels is then gone for certain.
+fn grouped(foci: Vec<Pull>) -> Vec<Pull> {
+    let groups: Vec<Pull> = []
+    for one in foci {
+        if groups.find_index({ g => g.square.same(one.square) }) is .Some(i) { groups[i].weight = groups[i].weight.add(one.weight) } else { groups.push(one.clone()) }
+    }
+    groups.retain { g => !g.weight.is_zero() }
+    groups
+}
+
+/// The sum of the weighted distances.
+pub fn exact_sum(foci: Vec<Focus>, x: f64, y: f64) -> f64 {
+    root_sum([Root { minus: g.weight.is_neg(), over: g.size(), under: Exact.of(1.0) } for g in grouped(pulls(foci, x, y, false))], 1)
+}
+
+/// The sum of the weights, each divided by its distance. The place must not be that of a focus.
+pub fn exact_potential(foci: Vec<Focus>, x: f64, y: f64) -> f64 {
+    root_sum([Root { minus: g.weight.is_neg(), over: g.weight.mul(g.weight), under: g.square.clone() } for g in grouped(pulls(foci, x, y, false))], 1)
+}
+
+/// The squares of the weighted distances of the active foci, in ascending order.
+fn sizes(foci: Vec<Focus>, x: f64, y: f64) -> Vec<Exact> {
+    let all = [p.size() for p in pulls(foci, x, y, false)]
+    all.sort_by { a, b => if a.below(b) { .Less } else if b.below(a) { .Greater } else { .Equal } }
+    all
+}
+
+/// The smallest weighted distance, or the largest.
+pub fn exact_envelope(foci: Vec<Focus>, x: f64, y: f64, nearest: bool) -> f64 {
+    let all = sizes(foci, x, y)
+    root_sum([root(all[if nearest { 0 } else { all.len() - 1 }])], 1)
+}
+
+/// The largest weighted distance less the smallest.
+pub fn exact_range(foci: Vec<Focus>, x: f64, y: f64) -> f64 {
+    let all = sizes(foci, x, y)
+    let (least, most) = (all[0].clone(), all[all.len() - 1].clone())
+    if least.same(most) { 0.0 } else { root_sum([root(most), Root { minus: true, ..root(least) }], 1) }
+}
+
+/// The weighted distance in the middle, or the mean of the two in the middle.
+pub fn exact_median(foci: Vec<Focus>, x: f64, y: f64) -> f64 {
+    let all = sizes(foci, x, y)
+    let half = all.len() / 2
+    if all.len() % 2 == 1 { root_sum([root(all[half])], 1) } else { root_sum([root(all[half - 1]), root(all[half])], 2) }
+}
+
+/// The square root of the sum of the squares of the weighted distances.
+pub fn exact_quadratic(foci: Vec<Focus>, x: f64, y: f64) -> f64 {
+    let sum = Exact.of(0.0)
+    for one in sizes(foci, x, y) { sum = sum.add(one) }
+    root_sum([root(sum)], 1)
+}
+
+/// The mean difference between two weighted distances, over all pairs of foci. In ascending order a distance counts once for every
+/// one below it, and is taken off for every one above.
+pub fn exact_hyperbola(foci: Vec<Focus>, x: f64, y: f64) -> f64 {
+    let all = [(p.weight.is_neg(), p.size()) for p in pulls(foci, x, y, true)]
+    all.sort_by { a, b => if comes_first(a, b) { .Less } else if comes_first(b, a) { .Greater } else { .Equal } }
+    let count = all.len()
+    let roots: Vec<Root> = []
+    let at: u64 = 0
+    while at < count {
+        // Equal ones together, so that what cancels is gone for certain.
+        let end = at + 1
+        while end < count && !comes_first(all[at], all[end]) { end += 1 }
+        let times: i64 = 0
+        for i in at..end { times += 2 * i.to_i64() - count.to_i64() + 1 }
+        let factor = Exact.of(times.to_f64())
+        if times != 0 { roots.push(Root { minus: (times < 0) != all[at].0, over: factor.mul(factor).mul(all[at].1), under: Exact.of(1.0) }) }
+        at = end
+    }
+    root_sum(roots, count * (count - 1) / 2)
+}
+
+/// Whether the weighted distance `a`, given by its sign and square, is less than `b`.
+fn comes_first(a: (bool, Exact), b: (bool, Exact)) -> bool {
+    if a.1.is_zero() || b.1.is_zero() || a.0 != b.0 { return (if a.0 { a.1.neg() } else { a.1.clone() }).below(if b.0 { b.1.neg() } else { b.1.clone() }) }
+    if a.0 { b.1.below(a.1) } else { a.1.below(b.1) }
+}

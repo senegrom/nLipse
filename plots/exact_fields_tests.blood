@@ -1,0 +1,46 @@
+/// The exact fields against the Java version of nLipse, and where no random field gets.
+namespace nlipse.exact_fields_tests
+
+@timeout(secs: 300)
+test "every value that Java rounds correctly comes out the same, bit for bit" {
+    let found = nlipse.against.compare(provide { std.sys.SystemFs } { std.sys.Fs.read_text("reference/fields.txt")? })
+    // Some 200 values of each family.
+    for (family, _) in nlipse.FAMILIES { assert "$family ${(found.counts.get(family) ?? 0) >= 180}" == "$family true" }
+    assert std.text.join(found.wrong, "\n") == ""
+}
+
+fn whole(m: i64, e: i64) -> f64 { nlipse.nearest(std.bigint.BigInt.from_i64(m), e) }
+
+fn power(e: i64) -> f64 { whole(1, e) }
+
+test "the nearest double, and of two equally near ones the even one" {
+    let big: i64 = 1i64 << 53
+    // Between two doubles that are 2 apart, and a little beside the middle.
+    assert whole(big + 1, 0) == whole(big, 0) && whole(big + 3, 0) == whole(big + 4, 0) && whole(-big - 3, 0) == whole(-big - 4, 0)
+    assert whole(4 * big + 5, -2).to_bits() == whole(big + 2, 0).to_bits() && whole(4 * big + 3, -2) == whole(big, 0)
+    // The smallest double, half of it, and a little more than half. A negative one keeps its sign.
+    assert power(-1074).to_bits() == 1 && power(-1075).to_bits() == 0 && whole(3, -1076).to_bits() == 1 && whole(-1, -1075).to_bits() == 1u64 << 63
+    // The largest one, a number just short of the middle between it and 2^1024, and the middle itself, which counts as infinite.
+    assert whole(big - 1, 971).to_bits() == std.f64.INF - 1 && whole(4 * big - 3, 969).to_bits() == std.f64.INF - 1
+    assert whole(2 * big - 1, 970).to_bits() == std.f64.INF && power(1024).to_bits() == std.f64.INF
+}
+
+test "whole roots and quotients are rounded down" {
+    let of = [-7i64, -6, 0, 6, 7]
+    let halves = [nlipse.floor_div(std.bigint.BigInt.from_i64(n), 2).to_i64_wrapping() for n in of]
+    assert halves == [-4, -3, 0, 3, 3]
+    for n in 0..200u64 {
+        let root = nlipse.whole_root(std.bigint.BigInt.from_u64(n)).to_u64_wrapping()
+        assert root * root <= n && (root + 1) * (root + 1) > n
+    }
+}
+
+test "a sum in the middle between two doubles" {
+    // One focus is 2^53 away and one 1, so the sum is 2^53 + 1.
+    let far = power(53)
+    let foci: Vec<nlipse.Focus> = [nlipse.Focus { x: far, y: 0.0, weight: 1.0 }, nlipse.Focus { x: 0.0, y: 1.0, weight: 1.0 }]
+    assert nlipse.exact_sum(foci, 0.0, 0.0) == far
+    // 2^53 + 3 is as near to 2^53 + 2 as to 2^53 + 4, which is the even one.
+    foci[1].weight = 3.0
+    assert nlipse.exact_sum(foci, 0.0, 0.0) == far + 4.0
+}

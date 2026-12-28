@@ -1,0 +1,197 @@
+/// A field: what each place of a picture is worth, for one family of curves.
+namespace nlipse
+
+@derive(Copy, Eq)
+pub enum Family {
+    Sum, Potential, Nearest, Farthest, Range, Median, Quadratic, Hyperbola, Cassini, PowerMean, SmoothNearest, SmoothFarthest, Gaussian
+}
+
+/// The families in the order in which they are offered, with the names that they have in files.
+pub const FAMILIES: [(str, Family); 13] = [
+    ("LIPSE", .Sum), ("CASSIN", .Cassini), ("HYPERB", .Hyperbola), ("NEAREST", .Nearest), ("FARTHEST", .Farthest), ("QUADRATIC", .Quadratic),
+    ("RANGE", .Range), ("POTENTIAL", .Potential), ("POWER_MEAN", .PowerMean), ("MEDIAN", .Median), ("SMOOTH_NEAREST", .SmoothNearest),
+    ("SMOOTH_FARTHEST", .SmoothFarthest), ("GAUSSIAN", .Gaussian),
+]
+
+pub struct Field {
+    family: Family
+    /// The power of a mean, any number or infinite, or the temperature of a smooth envelope or the width of a bell curve, which are finite
+    /// and above 0. Whoever reads it from a text has to check that.
+    parameter: f64
+    given: Vec<Focus>
+    /// The foci that count.
+    foci: Vec<Focus>
+    /// The value, if it is the same in all places but those of the foci.
+    steady: Option<f64>
+    bells: Bells
+}
+
+pub fn Field.new(family: Family, given: Vec<Focus>, parameter: f64) -> Field {
+    let foci = given.clone()
+    match family {
+        .Sum | .Potential | .Cassini | .Gaussian => { foci = merged(given) }
+        .Hyperbola => if foci.all({ f => f.is_like(foci[0]) }) { foci = [] }
+        _ => {
+            foci.retain { f => f.weight != 0.0 }
+            for f in mut foci { f.weight = f.weight.abs() }
+            if family == .Range && foci.all({ f => f.is_like(foci[0]) }) { foci = [] }
+        }
+    }
+    let (whole, lost) = (Exact.of(0.0), 0.0f64)
+    for f in foci {
+        whole = whole.add(Exact.of(f.weight))
+        lost += f.weight.abs() * 1e-323 + 5e-324
+    }
+    let hi = nearest(whole.m, whole.e)
+    let rest = whole.sub(Exact.of(hi))
+    Field {
+        family, parameter, given: given.clone()
+        steady: if foci.is_empty() { .Some(if family == .Cassini { 1.0 } else { 0.0 }) } else { .None }
+        bells: Bells {
+            width: if parameter > 1e-130 && parameter < 1e130 { parameter } else { std.f64.NAN }, narrow: std.f64.min(0.5 / (parameter * parameter), std.f64.MAX)
+            weights: Pair { hi, lo: nearest(rest.m, rest.e) }, one_sign: foci.all { f => f.weight > 0.0 } || foci.all { f => f.weight < 0.0 }, lost
+        }
+        foci: move foci
+    }
+}
+
+/// Whether the weighted distances from both are the same everywhere.
+fn Focus.is_like(f: Focus, g: Focus) -> bool { f.weight == g.weight && (f.weight == 0.0 || (f.x == g.x && f.y == g.y)) }
+
+/// Foci in one place count as one with the sum of their weights, if that is a double, until no two have such a sum. So what cancels is
+/// gone for certain: among doubles that add up to nothing two always have one, those with the lowest last digits.
+fn merged(given: Vec<Focus>) -> Vec<Focus> {
+    let foci: Vec<Focus> = []
+    for f in given {
+        let one = f
+        while foci.find_index({ g => g.x == one.x && g.y == one.y && sum_of(g.weight, one.weight).lo == 0.0 }) is .Some(i) {
+            one.weight += foci[i].weight
+            let _ = foci.try_remove(i)
+        }
+        if one.weight != 0.0 { foci.push(one) }
+    }
+    foci
+}
+
+/// The value at a place, rounded correctly.
+pub fn Field.value(f: Field, x: f64, y: f64) -> f64 {
+    if f.at_focus(x, y) is .Some(value) { return value }
+    if f.steady is .Some(value) { return value }
+    match f.family {
+        .Sum => exact_sum(f.given, x, y)
+        .Potential => exact_potential(f.given, x, y)
+        .Nearest => exact_envelope(f.given, x, y, true)
+        .Farthest => exact_envelope(f.given, x, y, false)
+        .Range => exact_range(f.given, x, y)
+        .Median => exact_median(f.given, x, y)
+        .Quadratic => exact_quadratic(f.given, x, y)
+        .Hyperbola => exact_hyperbola(f.given, x, y)
+        .Cassini => exact_cassini(f.given, x, y)
+        .PowerMean => exact_power_mean(f.given, x, y, f.parameter)
+        .SmoothNearest => exact_smooth(f.given, x, y, f.parameter, true)
+        .SmoothFarthest => exact_smooth(f.given, x, y, f.parameter, false)
+        .Gaussian => exact_gaussian(f.given, x, y, f.parameter)
+    }
+}
+
+/// The value at a place for somebody who reads so many decimal digits of it. An exact one may take a tenth of a second.
+pub fn Field.reading(f: Field, x: f64, y: f64, digits: u64) -> f64 {
+    let room = Room { numbers: [], pairs: [] }
+    let found = f.rough(x, y, mut room)
+    let sure = found.error.is_finite() && written(found.value - found.error, digits) == written(found.value + found.error, digits)
+    if sure && f.at_focus(x, y) is .None { found.value } else { f.value(x, y) }
+}
+
+/// A potential and a Cassini product at the place of a focus: there only the signs of the weights count, and if there are both, there
+/// is no value.
+fn Field.at_focus(f: Field, x: f64, y: f64) -> Option<f64> {
+    if f.family != .Potential && f.family != .Cassini { return .None }
+    let here = [g.weight for g in f.given if g.x == x && g.y == y && g.weight != 0.0]
+    let (above, below) = (here.any { w => w > 0.0 }, here.any { w => w < 0.0 })
+    if above && below { return .Some(std.f64.NAN) }
+    if above { return .Some(if f.family == .Cassini { 0.0 } else { std.f64.INFINITY }) }
+    if below { return .Some(if f.family == .Cassini { std.f64.INFINITY } else { -std.f64.INFINITY }) }
+    .None
+}
+
+/// Whether the values have no bound near some focus.
+fn Field.has_pole(f: Field) -> bool {
+    match f.family {
+        .Potential => f.given.any { g => g.weight != 0.0 }
+        .Cassini => f.given.any { g => g.weight < 0.0 }
+        _ => false
+    }
+}
+
+/// Room for the numbers of one place.
+struct Room { numbers: Vec<f64>, pairs: Vec<Pair> }
+
+fn Field.rough(f: Field, x: f64, y: f64, mut room: Room) -> Rough {
+    if f.steady is .Some(value) { return Rough { value, error: 0.0 } }
+    let foci = f.foci.view_of()
+    if !squares_into(mut room.numbers, foci, x, y) { return UNKNOWN }
+    match f.family {
+        .Sum => return rough_sum(foci, room.numbers) { weight, far => weight * far }
+        .Potential => return rough_sum(foci, room.numbers) { weight, far => weight / far }
+        .Cassini => return rough_cassini(foci, room.numbers)
+        .Gaussian => return rough_gaussian(foci, room.numbers, f.bells)
+        _ => ()
+    }
+    for i in 0..foci.len { room.numbers[i] = foci[i].weight * room.numbers[i].sqrt() }
+    let p = f.parameter
+    match f.family {
+        .Hyperbola => { room.numbers.sort_unstable(); rough_hyperbola(room.numbers) }
+        .Median => { room.numbers.sort_unstable(); rough_median(room.numbers) }
+        .Nearest => rough_nearest(room.numbers)
+        .Farthest => rough_farthest(room.numbers)
+        .Range => rough_range(room.numbers)
+        .Quadratic => rough_quadratic(room.numbers, 1.0)
+        .SmoothNearest => rough_smooth(room.numbers, p, true)
+        .SmoothFarthest => rough_smooth(room.numbers, p, false)
+        _ => rough_power_mean(mut room.numbers, p)
+    }
+}
+
+fn Field.fine(f: Field, x: f64, y: f64, mut room: Room) -> Rough {
+    match f.family {
+        .Sum => fine_sum(f.foci, x, y, f.bells.weights)
+        .Potential => fine_potential(f.foci, x, y, f.bells.weights)
+        .Range => fine_range(f.foci, x, y)
+        .Hyperbola => fine_hyperbola(f.foci, x, y, mut room.pairs)
+        .Gaussian => fine_gaussian(f.foci, x, y, f.bells)
+        _ => UNKNOWN
+    }
+}
+
+/// The values at the places `xs` in the row `y`, right to 24 binary digits and with the right sign; of values below 1e-300 only the sign
+/// is right. Only where doubles and pairs of them do not reach that, they are worked out exactly.
+pub fn Field.row(f: Field, xs: Vec<f64>, y: f64) -> Vec<f64> {
+    let room = Room { numbers: [], pairs: [] }
+    let values: Vec<f64> = []
+    for x in xs {
+        let found = f.rough(x, y, mut room)
+        if !found.holds() { found = f.fine(x, y, mut room) }
+        values.push(if found.holds() { found.value } else { f.value(x, y) })
+    }
+    // Foci that cancel are not among those that count, but a potential or a Cassini product still has no value in their place.
+    for g in f.given { if g.y == y { for i in 0..xs.len() { if xs[i] == g.x && f.at_focus(g.x, y) is .Some(value) { values[i] = value } } } }
+    values
+}
+
+/// The rows of a picture.
+pub fn Field.picture(f: Field, xs: Vec<f64>, ys: Vec<f64>) -> Vec<Vec<f64>> needs { std.tasks.Tasks } {
+    std.tasks.par_map_dynamic(ys, 4, { y => f.row(xs, y) })
+}
+
+/// How many places of a picture need pairs of doubles, and how many of those exact numbers.
+pub fn Field.harder(f: Field, xs: Vec<f64>, ys: Vec<f64>) -> (u64, u64) {
+    let (room, in_pairs, exact) = (Room { numbers: [], pairs: [] }, 0u64, 0u64)
+    for y in ys {
+        for x in xs {
+            if f.rough(x, y, mut room).holds() { continue }
+            in_pairs += 1
+            if !f.fine(x, y, mut room).holds() { exact += 1 }
+        }
+    }
+    (in_pairs, exact)
+}

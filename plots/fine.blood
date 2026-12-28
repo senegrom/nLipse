@@ -1,0 +1,129 @@
+/// The five fields whose terms can cancel, once more in pairs of doubles, for the places where [[Rough]] does not hold.
+///
+/// The bounds are counted as there, in units of FINE. The distance of a place is off by 8, and by 10 once it is weighted.
+namespace nlipse
+
+/// The distance of a place from the focus. No number if its square is no good double.
+fn Focus.fine_distance(f: Focus, x: f64, y: f64) -> Pair {
+    let (dx, dy) = (sum_of(x, -f.x), sum_of(y, -f.y))
+    let square = dx.mul(dx).add(dy.mul(dy))
+    if square.hi > 1e-270 && square.hi < 1e270 { square.sqrt() } else if dx.hi == 0.0 && dy.hi == 0.0 { single(0.0) } else { single(std.f64.NAN) }
+}
+
+/// A sum that may be off by so many fine steps of something of this size.
+@inline
+fn Rough.fine(sum: Pair, steps: f64, size: f64) -> Rough {
+    if size > 1e-250 && size < 1e250 { Rough { value: sum.hi, error: steps * size * FINE + sum.hi.abs() * STEP } } else { UNKNOWN }
+}
+
+/// The square of the distance of a place from `f` less that from `g`, divided by `by`, and what the error counts from: it is off by 26 times
+/// that, and by as much more as `by` is. a^2 - b^2 is worked out as (a + b) (a - b), so nothing gets lost far away from both.
+fn Focus.beyond(f: Focus, g: Focus, x: f64, y: f64, by: Pair) -> (Pair, f64) {
+    let across = sum_of(g.x, -f.x).mul(sum_of(x, -f.x).add(sum_of(x, -g.x)))
+    let along = sum_of(g.y, -f.y).mul(sum_of(y, -f.y).add(sum_of(y, -g.y)))
+    // The tiny numbers are for what gets lost below the smallest double.
+    (across.add(along).div(by), (across.hi.abs() + along.hi.abs() + 1e-290) / by.hi + 1e-290)
+}
+
+/// All weights times the distance from the first focus, and for each other one its weight times what it is farther. So the distances cancel
+/// before anything is lost.
+fn fine_sum(foci: [Focus], x: f64, y: f64, weights: Pair) -> Rough {
+    let first = foci[0].fine_distance(x, y)
+    let (sum, size) = (first.mul(weights), first.hi * weights.hi.abs())
+    for i in 1..foci.len {
+        let (more, reach) = foci[i].beyond(foci[0], x, y, foci[i].fine_distance(x, y).add(first))
+        sum = sum.add(more.times(foci[i].weight))
+        size += reach * foci[i].weight.abs()
+    }
+    // A term is off by 26 and by the 11 of the two distances together, by 2 with its weight, and by 3 for each addition.
+    Rough.fine(sum, 3.0 * foci.len.to_f64() + 45.0, size)
+}
+
+/// The same: 1 / far is 1 / first less what it is farther, divided by both. The weights come last, for a division needs room for the digits
+/// of the product that it undoes, and a tiny weight has none.
+fn fine_potential(foci: [Focus], x: f64, y: f64, weights: Pair) -> Rough {
+    let first = foci[0].fine_distance(x, y)
+    let (sum, size) = (single(1.0).div(first).mul(weights), weights.hi.abs() / first.hi)
+    for i in 1..foci.len {
+        let far = foci[i].fine_distance(x, y)
+        let ((more, reach), both) = (foci[i].beyond(foci[0], x, y, far.add(first)), far.mul(first))
+        sum = sum.sub(more.div(both).times(foci[i].weight))
+        size += (reach / both.hi + 1e-290) * foci[i].weight.abs()
+    }
+    // Besides by 21 for the product of the distances, and 15 for the division by it.
+    Rough.fine(sum, 3.0 * foci.len.to_f64() + 90.0, size)
+}
+
+@inline
+fn Pair.below(a: Pair, b: Pair) -> bool { a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo) }
+
+fn fine_range(foci: [Focus], x: f64, y: f64) -> Rough {
+    let (least, most, size) = (single(std.f64.INFINITY), single(0.0), 0.0f64)
+    for f in foci {
+        let far = f.fine_distance(x, y).times(f.weight)
+        if far.below(least) { least = far }
+        if most.below(far) { most = far }
+        size += far.hi
+    }
+    Rough.fine(most.sub(least), 24.0, size)
+}
+
+fn fine_hyperbola(foci: [Focus], x: f64, y: f64, mut room: Vec<Pair>) -> Rough {
+    room.clear()
+    for f in foci { room.push(f.fine_distance(x, y).times(f.weight)) }
+    room.sort_unstable_by { a, b => if a.below(b) { .Less } else if b.below(a) { .Greater } else { .Equal } }
+    let (count, sum, size) = (foci.len.to_f64(), single(0.0), 0.0f64)
+    let times = 1.0 - count
+    for far in room {
+        sum = sum.add(far.times(times))
+        size += far.hi.abs()
+        times += 2.0
+    }
+    // The difference of two distances is off by no more than both together, even if rounding has swapped them, and each is in count - 1
+    // differences.
+    let found = Rough.fine(sum, (count - 1.0) * (3.0 * count + 13.0), size)
+    let share = 2.0 / (count * (count - 1.0))
+    Rough { value: found.value * share, error: found.error * share + 3.0 * STEP * (found.value * share).abs() }
+}
+
+/// Which focus is nearest to the place. As above nothing gets lost far away from all.
+fn nearest_of(foci: [Focus], x: f64, y: f64) -> u64 {
+    let nearest = 0u64
+    for i in 1..foci.len {
+        let (f, n) = (foci[i], foci[nearest])
+        if (f.x - n.x) * ((x - f.x) + (x - n.x)) + (f.y - n.y) * ((y - f.y) + (y - n.y)) > 0.0 { nearest = i }
+    }
+    nearest
+}
+
+/// The sum of the bell curves, relative to the curve of the nearest focus: so it keeps its sign where all of them are too low for a
+/// double. It is the sum of all weights, and for each other focus its weight times what its curve is above that one's or below. Where the
+/// weights cancel, only that is left.
+fn fine_gaussian(foci: [Focus], x: f64, y: f64, bells: Bells) -> Rough {
+    let nearest = nearest_of(foci, x, y)
+    let n = foci[nearest]
+    let (count, twice) = (foci.len.to_f64(), product_of(bells.width, bells.width).scaled(2.0))
+    // `size` counts the errors, in units of FINE. The tiny numbers in it are for what gets lost below the smallest double.
+    let (sum, size) = (bells.weights, 4.0 * count * (bells.weights.hi.abs() + 1e-290))
+    for i in 0..foci.len {
+        if i == nearest { continue }
+        let f = foci[i]
+        // The exponent is off by 26 times `reach`, so its power is no more than `share`, however far away the place is.
+        let (exponent, reach) = n.beyond(f, x, y, twice)
+        let share = (exponent.hi + 30.0 * reach * FINE).exp()
+        if !(share < std.f64.INFINITY) { return UNKNOWN }
+        let more = exponent.expm1().times(f.weight)
+        sum = sum.add(more)
+        // Up to 0.34 that is 120 of `more`, which is less than 144 reach share. Beyond, 80 is less than 236 reach, and 3 |exponent| than 3 reach.
+        size += 270.0 * reach * share * f.weight.abs() + 4.0 * count * more.hi.abs()
+    }
+    let off = size * FINE
+    if !(off < sum.hi.abs() * 0.5) { return UNKNOWN }
+    // Together with the height of the nearest curve, by its logarithm.
+    let (dx, dy) = ((x - n.x) / bells.width, (y - n.y) / bells.width)
+    let (depth, height) = (dx * dx + dy * dy, sum.hi.abs().ln())
+    let value = std.f64.copysign((height - 0.5 * depth).exp(), sum.hi)
+    // Then the true value is below 1e-300, where only the sign counts.
+    if value.abs() < 5e-301 { return Rough { value, error: 0.0 } }
+    Rough { value, error: value.abs() * (1.1 * off / sum.hi.abs() + (5.0 * depth + 4.0 * height.abs() + 8.0) * STEP) }
+}

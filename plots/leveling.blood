@@ -1,0 +1,90 @@
+/// Which levels a picture shows. What was asked for stays the same while the picture changes, and what is shown follows from it anew for
+/// every picture. So after zooming in and out again the old levels are back.
+namespace nlipse
+
+@derive(Copy, Eq, Show)
+pub struct Leveling {
+    /// The lowest and the highest level that were asked for, and those that are shown.
+    pub asked: (f64, f64)
+    pub shown: (f64, f64)
+    /// The ends of the sliders.
+    pub scale: (f64, f64)
+    /// The next picture chooses the levels, and they count as asked for.
+    pub fit_due: bool
+}
+
+/// In a file these two mean that nobody has chosen levels yet.
+pub const NOT_CHOSEN: (f64, f64) = (14.5, 45.0)
+
+pub fn Leveling.new(least: f64, most: f64) -> Leveling {
+    Leveling { asked: (least, most), shown: (least, most), scale: (least, most), fit_due: least == NOT_CHOSEN.0 && most == NOT_CHOSEN.1 }
+}
+
+/// Chooses the levels that are shown in a picture. Where a level that was asked for lies beyond the values in it, the curve is drawn a
+/// little inside them, since at its smallest and its largest value a field has points and no curves.
+pub fn Leveling.settle(mut l: Leveling, e: Extent, in_ratios: bool) {
+    l.scale = if e.from < e.to { (e.from, e.to) } else { around(e.from) }
+    let (from, to) = l.scale
+    let (least, most) = (std.f64.min(from, e.least), std.f64.max(to, e.most))
+    let (low, high) = l.asked
+    let ratios = in_ratios && from > 0.0
+    if l.fit_due || low > most || high < least {
+        // The range for equal ratios has left out the extremes already.
+        let margin = if ratios { 0.0 } else { 0.05 }
+        l.shown = (between(from, to, margin), between(from, to, 1.0 - margin))
+        // Levels that were asked for wait until a picture reaches them.
+        if l.fit_due { l.asked = l.shown }
+        l.fit_due = false
+        return
+    }
+    let (first, last) = (std.f64.max(least, low), std.f64.min(most, high))
+    let inside = std.f64.min(between(first, last, 0.02) - first, between(from, to, 0.02) - from)
+    // As far inside as it was asked for outside, so that no curve leaps when the end of the values passes it. A 0 stays, for 0 to 3 with
+    // four levels is typed to get 1, 2 and 3.
+    l.shown = (
+        if ratios && low <= 0.0 && least >= 0.0 { least + inside } else if low >= least || (low == 0.0 && least <= inside) { low } else { least + std.f64.min(inside, least - low) },
+        if high <= most || (high == 0.0 && -most <= inside) { high } else { most - std.f64.min(inside, high - most) },
+    )
+}
+
+/// A range around the one value of a field that is the same everywhere.
+fn around(value: f64) -> (f64, f64) {
+    let room = std.f64.max(1.0, 0.05 * value.abs())
+    (std.f64.max(value - room, -std.f64.MAX), std.f64.min(value + room, std.f64.MAX))
+}
+
+/// The number at a part of the way from `a` to `b`.
+pub fn between(a: f64, b: f64, part: f64) -> f64 {
+    if part <= 0.0 { a } else if part >= 1.0 { b } else if (b - a).is_finite() { std.f64.fma(b - a, part, a) } else { std.f64.fma(b, part, a * (1.0 - part)) }
+}
+
+pub const SLIDER_STEPS: u64 = 1000
+
+/// The level at a position of the sliders. With equal ratios between the levels the steps of the sliders have them too.
+pub fn Leveling.level_at(l: Leveling, position: u64, in_ratios: bool) -> f64 {
+    let ((from, to), part) = (l.scale, position.to_f64() / SLIDER_STEPS.to_f64())
+    if in_ratios && from > 0.0 && position > 0 && position < SLIDER_STEPS { between(from.ln(), to.ln(), part).exp() } else { between(from, to, part) }
+}
+
+/// Where the slider for a level stands.
+pub fn Leveling.position_of(l: Leveling, level: f64, in_ratios: bool) -> u64 {
+    let (from, to) = l.scale
+    if !(level > from) { return 0 }
+    if level >= to { return SLIDER_STEPS }
+    let part = if in_ratios && from > 0.0 { (level.ln() - from.ln()) / (to.ln() - from.ln()) } else { (level - from) / (to - from) }
+    (part * SLIDER_STEPS.to_f64()).round().to_u64()
+}
+
+/// Asks for another lowest level. The highest one stays as it was asked for. If this one passes it, the one that is shown counts, for that
+/// can be another one while the picture has none of the levels that were asked for.
+pub fn Leveling.ask_least(mut l: Leveling, level: f64) {
+    l.shown = (level, std.f64.max(l.shown.1, level))
+    l.asked = (level, if l.asked.1 >= level { l.asked.1 } else { l.shown.1 })
+    l.fit_due = false
+}
+
+pub fn Leveling.ask_most(mut l: Leveling, level: f64) {
+    l.shown = (std.f64.min(l.shown.0, level), level)
+    l.asked = (if l.asked.0 <= level { l.asked.0 } else { l.shown.0 }, level)
+    l.fit_due = false
+}

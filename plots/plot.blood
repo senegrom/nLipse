@@ -1,0 +1,93 @@
+/// A finished plot: the values of a field, its curves, and what is shown with them. The pixels and the vector file are both made of it.
+namespace nlipse
+
+/// What is shown beside the curves.
+@derive(Copy)
+pub struct Look {
+    pub shaded: bool
+    pub extremes: bool
+    pub legend: bool
+    pub selected: Option<u64>
+    /// How many pixels a unit of length has: 1.5 on a screen that shows everything at 150 percent.
+    pub scale: f64
+}
+
+pub struct Plot {
+    pub picture: Picture
+    pub extent: Option<Extent>
+    /// The levels in ascending order, the curves of each, and with how many digits the levels are written.
+    pub levels: Vec<f64>
+    pub curves: Vec<Vec<Curve>>
+    pub digits: u64
+    pub look: Look
+}
+
+/// Spreads `count` levels between two, and traces their curves.
+pub fn Plot.of(move picture: Picture, extent: Option<Extent>, between: (f64, f64), count: u64, in_ratios: bool, look: Look) -> Plot needs { std.tasks.Tasks } {
+    let .Some(e) = extent else { return Plot { picture: move picture, extent, levels: [], curves: [], digits: 4, look } }
+    let all = levels(between.0, between.1, count, in_ratios)
+    // A single level is told apart from the other end, or else from the values in the picture.
+    let ends: Vec<f64> = if all.len() > 1 { all.clone() } else if between.0 < between.1 { [between.0, between.1] } else { [e.least, e.most] }
+    let digits = 4u64
+    for i in 1..ends.len() { digits = digits_for(std.f64.max(ends[i - 1].abs(), ends[i].abs()), (ends[i] - ends[i - 1]) / 10.0, digits) }
+    Plot { curves: picture.curves(all), picture: move picture, extent, levels: all, digits, look }
+}
+
+/// A disc that marks a place.
+struct Mark { x: f64, y: f64, radius: f64, colour: Colour }
+
+/// The marks that are at least partly in the picture. What is drawn last is on top.
+fn Plot.marks(p: Plot) -> Vec<Mark> {
+    let (all, foci) = (Vec.new<Mark>(), p.picture.field.given.view_of())
+    for i in 0..foci.len {
+        let ((x, y), chosen) = (p.picture.pixel_of(foci[i].x, foci[i].y), p.look.selected == .Some(i))
+        all.push(Mark { x, y, radius: (if chosen { 5.0 } else { 4.0 }) * p.look.scale, colour: if chosen { SELECTED } else { FOCUS } })
+    }
+    if p.look.extremes && p.extent is .Some(e) {
+        for (place, colour) in [(e.least_at, LEAST), (e.most_at, MOST)] {
+            let (x, y) = p.picture.pixel_of(place.0, place.1)
+            all.push(Mark { x, y, radius: 3.5 * p.look.scale, colour })
+        }
+    }
+    let (right, bottom) = ((p.picture.xs.len() - 1).to_f64(), (p.picture.ys.len() - 1).to_f64())
+    all.retain { m => m.x >= -m.radius && m.x <= right + m.radius && m.y >= -m.radius && m.y <= bottom + m.radius }
+    all
+}
+
+/// The list of levels in the top right corner. Lengths are in units of `Look.scale` pixels.
+pub struct Legend {
+    left: f64
+    top: f64
+    width: f64
+    height: f64
+    /// The numbers of the levels from the top down, and their texts.
+    pub rows: Vec<(u64, str)>
+}
+
+const ROW: f64 = 17.0
+const MOST_ROWS: u64 = 20
+
+/// The width of a number. A point is narrower than a digit.
+fn width_of(text: str) -> f64 {
+    let sum = 0.0f64
+    for i in 0..text.len() { sum += if text.byte(i) == '.' { 4.0 } else { 7.0 } }
+    sum
+}
+
+/// The levels that have a curve, the highest at the top. If there are too many, some of them, evenly spread, with the first and the last.
+/// Nothing if there is no room for even one.
+pub fn Plot.legend(p: Plot) -> Option<Legend> {
+    let drawn = [i for i in 0..p.curves.len() if !p.curves[i].is_empty()]
+    let (width, height) = (p.picture.xs.len().to_f64() / p.look.scale, p.picture.ys.len().to_f64() / p.look.scale)
+    let room = ((height - 28.0) / ROW).floor()
+    if !p.look.legend || drawn.is_empty() || room < 1.0 { return .None }
+    let count = std.num.min(std.num.min(drawn.len(), MOST_ROWS), room.to_u64())
+    let rows: Vec<(u64, str)> = []
+    for row in 0..count {
+        let i = drawn[if count == 1 { drawn.len() - 1 } else { (((count - 1 - row) * (drawn.len() - 1)).to_f64() / (count - 1).to_f64()).round().to_u64() }]
+        rows.push((i, written(p.levels[i], p.digits)))
+    }
+    let wide = 0.0f64
+    for (_, text) in rows { wide = std.f64.max(wide, 38.0 + width_of(text).ceil()) }
+    if wide > width - 16.0 { .None } else { .Some(Legend { left: width - wide - 8.0, top: 8.0, width: wide, height: 12.0 + ROW * count.to_f64(), rows }) }
+}

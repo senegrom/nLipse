@@ -1,0 +1,99 @@
+/// What Windows offers beyond the window package: waking the window from another thread, its colours, and its dialogs for files.
+namespace nlipse_window
+
+/// `ui.WindowHost` belongs to the thread of the window. This one function of it may be called from any.
+shareable extern service Bell {
+    fn ring(window: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
+/// A kind of event that the window package does not know. It ends the waiting, and nothing else comes of it.
+const WAKE: u64 = 0x4e4c
+
+extern service Windows {
+    fn appearance(@ptr mut words: [u32], room: u32) -> u32 = "blood_win_system_appearance"
+    fn handle_of(window: u64) -> u64 = "ui_win_hwnd_for_host"
+    fn show(handle: u64, how: i32) -> i32 = "ShowWindow"
+    fn ask_save(@ptr mut form: [u64]) -> i32 = "GetSaveFileNameW"
+    fn ask_open(@ptr mut form: [u64]) -> i32 = "GetOpenFileNameW"
+    fn tell(owner: u64, text: u64, title: u64, kind: u32) -> i32 = "MessageBoxW"
+    fn room(flags: u32, bytes: u64) -> u64 = "GlobalAlloc"
+    fn give_back(room: u64) -> u64 = "GlobalFree"
+    fn widen(page: u32, flags: u32, @ptr text: [u8], bytes: i32, to: u64, size: i32) -> i32 = "MultiByteToWideChar"
+    fn narrow(page: u32, flags: u32, from: u64, units: i32, @ptr mut to: [u8], bytes: i32, other: u64, used: u64) -> i32 = "WideCharToMultiByte"
+}
+
+/// What the program has to ask outside of itself. A service, so that a test can answer.
+service Outside {
+    /// The name of a file. Nothing if the user cancels.
+    fn file(window: u64, what: Ask) -> Option<str>
+    /// Whether the programs of Windows are to be dark.
+    fn dark() -> bool
+    /// Lets the window fill the screen.
+    fn enlarge(window: u64)
+}
+
+layer Outside.Live: Outside needs { Windows } {
+    fn dark() -> bool {
+        let words: [u32; 1] = [1]
+        Windows.appearance(mut words, 1) == 1 && words[0] & 1 == 0
+    }
+    fn enlarge(window: u64) { let _ = Windows.show(Windows.handle_of(window), 3) }
+    fn file(window: u64, what: Ask) -> Option<str> {
+        let owner = Windows.handle_of(window)
+        match what {
+            .Save => ask_file(true, owner, "Save setup", "nLipse setup", "properties", "nlipse-setup.properties")
+            .Load => ask_file(false, owner, "Load setup", "nLipse setup", "properties", "")
+            .Png => ask_file(true, owner, "Export PNG", "PNG picture", "png", "nlipse-plot.png")
+            .Svg => ask_file(true, owner, "Export SVG", "SVG drawing", "svg", "nlipse-plot.svg")
+        }
+    }
+}
+
+const UTF8: u32 = 65001
+/// The name of a file may have so many characters.
+const LONGEST: u64 = 32768
+
+/// The dialog of Windows for saving or opening a file. It belongs to the window, which takes no input as long as the dialog is there.
+/// `ending` is the kind of files offered, and is added to a name without one. Nothing if the user cancels.
+fn ask_file(save: bool, owner: u64, title: str, kind: str, ending: str, name: str) -> Option<str> needs { Windows } {
+    // Room for the texts of the form, all zero: the name, then 1000 characters for each other text.
+    let room = Windows.room(0x40, 2 * (LONGEST + 3000))
+    if room == 0 { return .None }
+    defer { let _ = Windows.give_back(room) }
+    let form = form_of(room, save, owner, title, kind, ending, name)
+    if (if save { Windows.ask_save(mut form) } else { Windows.ask_open(mut form) }) == 0 { return .None }
+    .Some(text_at(room))
+}
+
+/// A message of Windows itself, for when there is no window that could show one.
+fn tell(title: str, text: str) needs { Windows } {
+    let room = Windows.room(0x40, 2 * 2000)
+    if room == 0 { return }
+    defer { let _ = Windows.give_back(room) }
+    put(title, room)
+    put(text, room + 2 * 1000)
+    // With the sign of an error.
+    let _ = Windows.tell(0, room + 2 * 1000, room, 0x10)
+}
+
+/// OPENFILENAMEW of 64-bit Windows: 152 bytes, here in words of eight.
+fn form_of(room: u64, save: bool, owner: u64, title: str, kind: str, ending: str, name: str) -> [u64; 19] needs { Windows } {
+    let (heading, extra, kinds) = (room + 2 * LONGEST, room + 2 * (LONGEST + 1000), room + 2 * (LONGEST + 2000))
+    put(name, room)
+    put(title, heading)
+    put(ending, extra)
+    // Pairs of a name and a pattern, each with a zero behind it, and one more at the end.
+    put("$kind (*.$ending)\u{0}*.$ending\u{0}All files\u{0}*.*\u{0}", kinds)
+    // Asks before it overwrites, wants an existing file to open, and leaves the current folder as it is.
+    let flags: u64 = if save { 0x80000 + 0x800 + 8 + 4 + 2 } else { 0x80000 + 0x1000 + 0x800 + 8 + 4 }
+    [152, owner, 0, kinds, 0, 1 << 32, room, LONGEST, 0, 0, 0, heading, flags, extra, 0, 0, 0, 0, 0]
+}
+
+fn put(text: str, to: u64) needs { Windows } { let _ = Windows.widen(UTF8, 0, text, text.len().to_i32(), to, 999) }
+
+fn text_at(place: u64) -> str needs { Windows } {
+    let text: Vec<u8> = Vec.filled(3 * LONGEST, 0)
+    let bytes = Windows.narrow(UTF8, 0, place, -1, mut text, (3 * LONGEST).to_i32(), 0, 0)
+    // The last one is the zero behind the text. What is not a real character is replaced.
+    std.text.from_utf8_lossy(text[0..std.num.max(bytes, 1).to_u64() - 1])
+}

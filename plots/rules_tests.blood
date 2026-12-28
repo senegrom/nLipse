@@ -1,0 +1,185 @@
+/// The rules for numbers, levels and views, with the examples that the Java version is tested with.
+namespace nlipse.rules_tests
+
+test "numbers have as many digits as it takes to tell neighbours apart" {
+    for (value, step, least, digits) in [(12.3f64, 0.5f64, 1u64, 3u64), (-5.0378697, 3e-7, 4, 8), (12.3, 50.0, 4, 4), (1.0, std.f64.EPSILON / 10.0, 4, 17), (0.0, 1.0, 4, 4), (1.0, 0.0, 4, 17), (0.0, 0.0, 4, 4), (1.0, std.f64.INFINITY, 4, 4)] {
+        assert nlipse.digits_for(value, step, least) == digits
+    }
+}
+
+test "numbers are written with all their digits" {
+    for (value, digits, text) in [(0.0f64, 5u64, "0.0000"), (-0.0, 5, "0.0000"), (14.5, 5, "14.500"), (0.05, 5, "0.050000"), (123456.0, 5, "1.2346e+05"), (-1.2e-310, 5, "-1.2000e-310"), (0.00012346, 5, "0.00012346"), (12345.0, 5, "12345"),
+        (99999.6, 5, "1.0000e+05"), (3.0, 5, "3.0000"), (-0.0000123, 3, "-1.23e-05"),
+        (0.00012722163339329545, 17, "1.2722163339329545e-04"), (std.f64.INFINITY, 5, "∞"), (-std.f64.INFINITY, 5, "−∞")] {
+        assert nlipse.written(value, digits) == text
+    }
+    for (value, text) in [(2.0f64, "2"), (-3.0, "-3"), (0.5, "0.5"), (-0.0, "0"), (std.f64.INFINITY, "+∞"), (-std.f64.INFINITY, "−∞")] { assert nlipse.shortest(value) == text }
+}
+
+test "neighbours look different at every depth, and with all digits a number comes back" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for _ in 0..100u64 {
+        let value = (rng.below(1u64 << 53).to_f64() / nlipse.power(52) - 1.0) * nlipse.power(rng.below(60).to_i64() - 30)
+        let other = value + value * nlipse.power(-rng.below(53).to_i64())
+        let digits = nlipse.digits_for(other, (other - value).abs(), 1)
+        assert nlipse.written(value, digits) != nlipse.written(other, digits)
+        for text in [nlipse.written(value, 17), nlipse.shortest(value)] { assert nlipse.typed_number(text, "")? == value }
+    }
+}
+
+test "numbers and counts are taken as people type them" {
+    assert nlipse.typed_number(" -0 ", "x")?.to_bits() == 0 && nlipse.typed_number("−2.5", "x")? == -2.5
+    for (text, good) in [("1", true), (" 200 ", true), ("0", false), ("201", false), ("", false), ("2.0", false)] { assert (try nlipse.typed_count(text, "n", 200)) is .Ok(_) == good }
+}
+
+fn refusal(family: nlipse.Family, text: str) -> str {
+    match try family.typed_parameter(text) { .Err(e) => e.message, .Ok(value) => nlipse.shortest(value) }
+}
+
+test "a parameter may be infinite only for the power mean" {
+    for text in ["inf", "+Inf", " infinity ", "+∞", "∞"] { assert refusal(.PowerMean, text) == "+∞" }
+    for text in ["-inf", "−infinity", "-∞", "−∞"] { assert refusal(.PowerMean, text) == "−∞" }
+    assert refusal(.PowerMean, "-0") == "0" && refusal(.PowerMean, "2.0") == "2" && refusal(.PowerMean, "1e3") == "1000"
+    assert refusal(.PowerMean, " abc") == "p: 'abc' is not a number" && refusal(.PowerMean, "") == "p: '' is not a number" && refusal(.PowerMean, "nan") == "p must be a number, or +∞ or −∞"
+    for text in ["0", "-1", "inf", "nan"] { assert refusal(.Gaussian, text) == "σ must be a finite number greater than zero" }
+    assert refusal(.Sum, "anything") == "1"
+}
+
+/// The levels shown for levels asked for, in a field with values from `least` to `most` of which `from` to `to` is displayed.
+fn shown(asked: (f64, f64), least: f64, most: f64, from: f64, to: f64, in_ratios: bool = false, fit: bool = false) -> (f64, f64) {
+    let l = nlipse.Leveling.new(asked.0, asked.1)
+    l.fit_due = fit
+    l.settle(extent(least, most, from, to), in_ratios)
+    assert if fit { l.asked == l.shown } else { l.asked == asked }
+    l.shown
+}
+
+fn extent(least: f64, most: f64, from: f64, to: f64) -> nlipse.Extent { nlipse.Extent { least, most, least_at: (0.0, 0.0), most_at: (0.0, 0.0), from, to } }
+
+fn near(a: (f64, f64), low: f64, high: f64) -> bool { (a.0 - low).abs() <= 1e-9 * (1.0 + low.abs()) && (a.1 - high).abs() <= 1e-9 * (1.0 + high.abs()) }
+
+test "a fit leaves a little out at both ends" {
+    assert near(shown((0.0, 1.0), 10.0, 20.0, 10.0, 20.0, false, true), 10.5, 19.5) && near(shown((0.0, 1.0), 0.0, 500.0, 0.0, 10.0, false, true), 0.5, 9.5)
+    assert near(shown((0.0, 1.0), 0.0, 100.0, 1.5, 70.0, true, true), 1.5, 70.0) && near(shown((0.0, 1.0), -20.0, -10.0, -20.0, -10.0, true, true), -19.5, -10.5)
+    assert near(shown((0.0, 1.0), 7.0, 7.0, 7.0, 7.0, false, true), 6.1, 7.9) && near(shown((0.0, 1.0), 1e3, 1e3, 1e3, 1e3, false, true), 955.0, 1045.0)
+    // Up to the largest doubles.
+    for (least, most) in [(-std.f64.MAX, std.f64.MAX), (std.f64.MAX, std.f64.MAX)] {
+        let (a, b) = shown((0.0, 1.0), least, most, least, most, false, true)
+        assert a < b && a.is_finite() && b.is_finite()
+    }
+    assert nlipse.Leveling.new(14.5, 45.0).fit_due && !nlipse.Leveling.new(14.5, 20.0).fit_due
+}
+
+test "levels beyond the values are shown a little inside, and all others where they were asked for" {
+    for (low, high, a, b) in [(0.0f64, 100.0f64, 10.2f64, 19.8f64), (9.95, 20.05, 10.05, 19.95), (10.01, 19.99, 10.01, 19.99), (10.0, 20.0, 10.0, 20.0), (22.0, 40.0, 10.5, 19.5), (1.0, 2.0, 10.5, 19.5), (20.0, 30.0, 20.0, 20.0), (1.0, 10.0, 10.0, 10.0)] {
+        assert near(shown((low, high), 10.0, 20.0, 10.0, 20.0), a, b)
+    }
+    assert near(shown((12.0, 18.0), 11.0, 14.0, 11.0, 14.0), 12.0, 13.96)
+    for most in [15.0f64, 20.0, 45.0, 1e6] { assert near(shown((0.0, 15.0), 10.0, most, 10.0, most), 10.1, 15.0) }
+    assert near(shown((0.0, 1e9), 10.0, 1e15, 10.0, 20.0), 10.2, 1e9)
+    for q in [0.0f64, 1e-16, 0.05] { assert shown((0.0, 3.0), q, 5.0, q, 5.0) == (0.0, 3.0) && shown((-3.0, 0.0), -5.0, -q, -5.0, -q) == (-3.0, 0.0) }
+    assert near(shown((0.0, 3.0), 1.0, 5.0, 1.0, 5.0), 1.04, 3.0)
+    assert shown((40.0, 400.0), 0.0, 500.0, 0.0, 10.0) == (40.0, 400.0) && shown((1.0, 100.0), 0.5, 3e15, 0.5, 9.0, true) == (1.0, 100.0)
+}
+
+test "equal ratios begin above 0" {
+    for least in [1e-17f64, 0.0] {
+        for low in [0.0f64, -7.0] { assert near(shown((low, 20.0), least, 1e6, 1.5, 3e5, true), least + 0.4, 20.0) }
+        for low in [1.5f64, 1e-3] { assert shown((low, 3e5), least, 1e6, 1.5, 3e5, true) == (low, 3e5) }
+    }
+    assert near(shown((1.0, 3e5), 5.0, 1e6, 6.0, 3e5, true), 9.0, 3e5) && near(shown((-20.0, 20.0), -5.0, 10.0, 0.1, 9.0, true), -4.822, 9.822)
+}
+
+test "whatever was asked for, the levels shown are in order and within the values" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let any = [(rng.below(1u64 << 53).to_f64() / nlipse.power(52) - 1.0) * nlipse.power(rng.below(200).to_i64() - 100) for _ in 0..6u64]
+    any.sort_unstable()
+    let (least, from, to, most) = (any[0], any[1], any[4], any[5])
+    if from < to {
+        for (low, high) in [(any[2], any[3]), (any[0] - 1.0, any[3]), (any[2], any[5] + 1.0), (any[0] * 2.0 - any[5], any[5] * 2.0 - any[0])] {
+            let (a, b) = shown((low, high), least, most, from, to)
+            assert a <= b && (a >= std.f64.max(least, low) || (a == 0.0 && low == 0.0)) && (b <= std.f64.min(most, high) || (b == 0.0 && high == 0.0))
+        }
+    }
+}
+
+test "a knob keeps what was asked for at the other end" {
+    let l = nlipse.Leveling.new(1.23456789, 6.789012345)
+    l.settle(extent(2.0, 5.0, 2.0, 5.0), false)
+    l.ask_least(3.0)
+    assert l.asked == (3.0, 6.789012345)
+    l.scale = (0.0, 10.0)
+    assert l.level_at(200, false) == 2.0 && l.position_of(2.0, false) == 200 && l.position_of(-1.0, false) == 0 && l.position_of(11.0, false) == 1000
+    l.ask_least(l.level_at(800, false))
+    assert l.shown == (8.0, 8.0) && l.asked == (8.0, 8.0)
+    // The highest one pushes the lowest one down, and is no longer chosen by the next picture.
+    l = nlipse.Leveling.new(nlipse.NOT_CHOSEN.0, nlipse.NOT_CHOSEN.1)
+    l.ask_most(20.0)
+    assert l.asked == (14.5, 20.0) && !l.fit_due
+    l.ask_most(5.0)
+    assert l.shown == (5.0, 5.0) && l.asked == (5.0, 5.0)
+    for scale in [(2e-320f64, 0.02f64), (5e-324, 1.7e308), (1000.0, 1000.0000001), (1.5, 3e5)] {
+        l.scale = scale
+        for position in [0u64, 1, 500, 999, 1000] { assert l.position_of(l.level_at(position, true), true) == position }
+    }
+    assert l.level_at(0, true) == 1.5 && l.level_at(1000, true) == 3e5
+}
+
+test "a knob leaves the other level where it is seen, also where it only stands in" {
+    let field = extent(10.0, 20.0, 10.0, 20.0)
+    for (low, high) in [(1.0f64, 2.0f64), (30.0, 40.0)] {
+        let l = nlipse.Leveling.new(low, high)
+        l.settle(field, false)
+        l.fit_due = true
+        if low < 10.0 { l.ask_least(12.0) } else { l.ask_most(12.0) }
+        assert l.asked == (if low < 10.0 { (12.0, 19.5) } else { (10.5, 12.0) }) && !l.fit_due
+    }
+    // Typed one after the other for a view that is still to come.
+    let l = nlipse.Leveling.new(12.0, 18.0)
+    l.ask_least(30.0)
+    l.settle(field, false)
+    l.ask_most(40.0)
+    assert l.asked == (30.0, 40.0)
+}
+
+fn at_least(left: f64, right: f64, bottom: f64, top: f64) -> nlipse.Sight { nlipse.Sight.Region { view: nlipse.View { left, right, bottom, top } } }
+
+fn told(s: nlipse.Sight, width: u64, height: u64) -> str {
+    let v = s.frame(width, height).view()
+    "${nlipse.shortest(v.left)} ${nlipse.shortest(v.right)}, ${nlipse.shortest(v.bottom)} ${nlipse.shortest(v.top)}"
+}
+
+test "a picture shows at least the region, and what was chosen keeps its scale and its middle" {
+    let first = at_least(-3.0, 3.0, -3.0, 3.0)
+    assert told(first, 1025, 513) == "-6 6, -3 3" && told(first, 513, 1025) == "-3 3, -6 6"
+    let .Some(near) = first.frame(1025, 513).zoomed(512.0, 256.0, 0.5) else { assert false; return }
+    assert told(near, 1025, 513) == "-3 3, -1.5 1.5" && told(near, 513, 1025) == "-1.5 1.5, -3 3"
+    assert told(near.frame(1025, 513).moved(128.0, -64.0), 1025, 513) == "-3.75 2.25, -1.875 1.125"
+}
+
+test "short moves add up in the deepest view, and zooming in and out leads back" {
+    let sight = at_least(1.0, 1.0 + 40.0 * std.f64.EPSILON, 1.0, 1.0 + 40.0 * std.f64.EPSILON)
+    let step = sight.frame(801, 801).step
+    for _ in 0..100u64 { sight = sight.frame(801, 801).moved(1.0, 0.0) }
+    let nlipse.Sight.Chosen { x, .. } = sight else { assert false; return }
+    assert (x.sub(nlipse.single(1.0 + 20.0 * std.f64.EPSILON)).hi / step + 100.0).abs() < 1e-6
+    let sight = at_least(-5.0, 5.0, -3.0, 3.0)
+    let before = sight.frame(1000, 600).view()
+    // The place under the mouse stays there.
+    let .Some(closer) = sight.frame(1000, 600).zoomed(700.0, 123.0, 0.85) else { assert false; return }
+    assert closer.frame(1000, 600).place(700.0, 123.0) == sight.frame(1000, 600).place(700.0, 123.0)
+    for factor in [0.85f64, 1.0 / 0.85] { for _ in 0..150u64 { sight = sight.frame(1000, 600).zoomed(700.0, 123.0, factor) ?? sight } }
+    let after = sight.frame(1000, 600).view()
+    assert (before.left - after.left).abs() < 1e-9 && (before.top - after.top).abs() < 1e-9
+}
+
+test "zooming ends where doubles do, or where there is nothing to see" {
+    let sight = at_least(-3.0, 3.0, -3.0, 3.0)
+    for _ in 0..400u64 { sight = sight.frame(1000, 600).zoomed(700.0, 123.0, 0.85) ?? sight }
+    let f = sight.frame(1000, 600)
+    let (xs, ys) = f.places()
+    for i in 1..xs.len() { assert xs[i] > xs[i - 1] }
+    for i in 1..ys.len() { assert ys[i] < ys[i - 1] }
+    for _ in 0..1000u64 { sight = sight.frame(1000, 600).zoomed(700.0, 123.0, 1.0 / 0.85) ?? sight }
+    assert sight.frame(1000, 600).view().right <= 1e20
+}

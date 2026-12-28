@@ -1,0 +1,116 @@
+/// What a plot is made of, and the file that keeps it. The Java version of nLipse reads these files, and its own can be read here.
+namespace nlipse
+
+pub const MOST_FOCI: u64 = 1000
+pub const MOST_LEVELS: u64 = 200
+
+@derive(Eq)
+pub struct Setup {
+    pub family: Family
+    pub parameter: f64
+    pub foci: Vec<Focus>
+    /// The lowest and the highest level that were asked for, and how many there are, these two included.
+    pub least: f64
+    pub most: f64
+    pub count: u64
+    pub in_ratios: bool
+    pub view: View
+    pub shaded: bool
+    pub extremes: bool
+    pub legend: bool
+}
+
+/// What the first start shows.
+pub fn Setup.first() -> Setup {
+    Setup {
+        family: .Sum, parameter: 1.0
+        foci: [Focus { x: 2.0, y: 0.0, weight: 1.0 }, Focus { x: 0.0, y: 1.0, weight: 1.0 }, Focus { x: -1.0, y: -1.5, weight: 1.0 }]
+        least: 14.5, most: 45.0, count: 12, in_ratios: false
+        view: View { left: -3.0, right: 3.0, bottom: -3.0, top: 3.0 }
+        shaded: true, extremes: true, legend: true
+    }
+}
+
+pub fn Setup.field(s: Setup) -> Field { Field.new(s.family, s.foci, s.parameter) }
+
+/// The text of the file: a line "name=value" for each value.
+pub fn Setup.text(s: Setup) -> str {
+    let name = ""
+    for (one, family) in FAMILIES { if family == s.family { name = one.clone() } }
+    let lines: Vec<str> = ["#nLipse plot setup", "format=1", "curveType=$name", "familyParameter=${s.parameter}", "focus.count=${s.foci.len()}"]
+    for i in 0..s.foci.len() {
+        let f = s.foci[i]
+        for (name, value) in [("x", f.x), ("y", f.y), ("weight", f.weight)] { lines.push("focus.$i.$name=$value") }
+    }
+    for (name, value) in [("distanceMin", s.least), ("distanceMax", s.most), ("viewport.xMin", s.view.left), ("viewport.xMax", s.view.right), ("viewport.yMin", s.view.bottom), ("viewport.yMax", s.view.top)] {
+        lines.push("$name=$value")
+    }
+    lines.push("curveCount=${s.count}")
+    // Curves are always smooth here, but the Java version wants to be told.
+    for (name, value) in [("showBackground", s.shaded), ("showExtrema", s.extremes), ("antiAlias", true), ("logSpacing", s.in_ratios), ("showLegend", s.legend)] { lines.push("$name=$value") }
+    lines.push("")
+    std.text.join(lines, "\n")
+}
+
+/// Reads the text of such a file.
+pub fn Setup.read(text: str) -> Setup fails { Refused } {
+    let e = Entries.of(text)
+    if !e.has("format") { fail Refused { message: "This is not a setup of nLipse" } }
+    let format = e.text("format")?
+    if format != "1" { fail Refused { message: "The file has setup format $format; this nLipse reads format 1" } }
+    let family = Option<Family>.None
+    for (name, one) in FAMILIES { if name == e.text("curveType")? { family = .Some(one) } }
+    let .Some(family) = family else { fail Refused { message: "curveType must be one of ${std.text.join([name.clone() for (name, _) in FAMILIES], ", ")}" } }
+    let count = e.count("focus.count", MOST_FOCI)?
+    let foci: Vec<Focus> = []
+    for i in 0..count { foci.push(Focus { x: e.number("focus.$i.x")?, y: e.number("focus.$i.y")?, weight: e.number("focus.$i.weight")? }) }
+    let s = Setup {
+        family, parameter: e.parameter(family)?, foci
+        least: e.number("distanceMin")?, most: e.number("distanceMax")?, count: e.count("curveCount", MOST_LEVELS)?, in_ratios: e.flag("logSpacing")?
+        view: View { left: e.number("viewport.xMin")?, right: e.number("viewport.xMax")?, bottom: e.number("viewport.yMin")?, top: e.number("viewport.yMax")? }
+        shaded: e.flag("showBackground")?, extremes: e.flag("showExtrema")?, legend: !e.has("showLegend") || e.flag("showLegend")?
+    }
+    if s.least > s.most { fail Refused { message: "distanceMin must not be larger than distanceMax" } }
+    if !s.view.is_good() { fail Refused { message: "viewport.xMin must be less than viewport.xMax, viewport.yMin less than viewport.yMax, and none beyond 1e100" } }
+    s
+}
+
+/// The names and values in a file.
+struct Entries { values: Map<str, str> }
+
+fn Entries.of(text: str) -> Entries {
+    let values: Map<str, str> = Map.new()
+    // Some editors begin a file with a mark for the order of its bytes.
+    for line in std.text.lines(text.trim_matches("\u{feff}").replace("\r", "\n")) {
+        let line = line.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with("!") { continue }
+        // Between name and value stands a "=", a ":" or only a space.
+        let end = line.find_byte_from(0, { b => b == '=' || b == ':' || b == ' ' || b == '\t' }) ?? line.len()
+        let rest = line[end..line.len()].trim()
+        let _ = values.insert(line[0..end].clone(), if rest.starts_with("=") || rest.starts_with(":") { rest[1..rest.len()].trim() } else { rest })
+    }
+    Entries { values }
+}
+
+fn Entries.has(e: Entries, name: str) -> bool { !(e.values.get_cloned(name) ?? "").is_empty() }
+
+fn Entries.text(e: Entries, name: str) -> str fails { Refused } {
+    if !e.has(name) { fail Refused { message: "The file has no entry '$name'" } }
+    e.values.get_cloned(name) ?? ""
+}
+
+fn Entries.count(e: Entries, name: str, most: u64) -> u64 fails { Refused } { typed_count(e.text(name)?, name, most)? }
+
+fn Entries.number(e: Entries, name: str) -> f64 fails { Refused } { typed_number(e.text(name)?, name)? }
+
+/// Older files have neither this one nor showLegend.
+fn Entries.parameter(e: Entries, family: Family) -> f64 fails { Refused } {
+    if !e.has("familyParameter") { return family.usual_parameter() }
+    match try family.typed_parameter(e.text("familyParameter")?) { .Ok(value) => value, .Err(wrong) => fail Refused { message: "familyParameter: ${wrong.message}" } }
+}
+
+fn Entries.flag(e: Entries, name: str) -> bool fails { Refused } {
+    let text = e.text(name)?.lower()
+    if text != "true" && text != "false" { fail Refused { message: "$name must be true or false" } }
+    text == "true"
+}

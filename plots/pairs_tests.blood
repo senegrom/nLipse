@@ -1,0 +1,57 @@
+/// Each step in pairs against exact numbers: it may be off by no more than what stands beside it.
+namespace nlipse.pairs_tests
+
+fn exact(a: nlipse.Pair) -> nlipse.Exact { nlipse.Exact.of(a.hi).add(nlipse.Exact.of(a.lo)) }
+
+/// Whether `found` is off from `right` by no more than so many times FINE, relative to `size`.
+fn close(found: nlipse.Exact, right: nlipse.Exact, size: nlipse.Exact, units: f64) -> bool {
+    let off = found.sub(right)
+    let allowed = size.mul(nlipse.Exact.of(units * nlipse.FINE))
+    !(if allowed.is_neg() { allowed.neg() } else { allowed }).below(if off.is_neg() { off.neg() } else { off })
+}
+
+/// A pair of any size from 2^-60 to 2^60, whose second half is anything that fits below the first.
+fn some(mut rng: std.rand.Rng) -> nlipse.Pair {
+    let hi = (rng.below(1u64 << 53).to_f64() + 1.0) * nlipse.power(rng.below(121).to_i64() - 113) * (if rng.below(2) == 0 { 1.0 } else { -1.0 })
+    let lo = if rng.below(4) == 0 { 0.0 } else { hi * nlipse.STEP * (rng.below(1u64 << 53).to_f64() / nlipse.power(52) - 1.0) * nlipse.power(-(rng.below(30).to_i64())) }
+    nlipse.joined(hi, lo)
+}
+
+test "every step in pairs is as good as it says" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for _ in 0..2000u64 {
+        let (a, b) = (some(mut rng), some(mut rng))
+        // Every other time numbers that nearly cancel.
+        if rng.below(2) == 0 { b = nlipse.sum_of(-a.hi * (1.0 + rng.below(9).to_f64() * nlipse.STEP * 2.0), b.lo * nlipse.STEP) }
+        let (x, y) = (exact(a), exact(b))
+        assert nlipse.Exact.of(a.hi).add(nlipse.Exact.of(b.hi)).same(exact(nlipse.sum_of(a.hi, b.hi)))
+        assert nlipse.Exact.of(a.hi).mul(nlipse.Exact.of(b.hi)).same(exact(nlipse.product_of(a.hi, b.hi)))
+        assert close(exact(a.add(b)), x.add(y), x.add(y), 3.01) && close(exact(a.sub(b)), x.sub(y), x.sub(y), 3.01)
+        assert close(exact(a.mul(b)), x.mul(y), x.mul(y), 5.01) && close(exact(a.times(b.hi)), x.mul(nlipse.Exact.of(b.hi)), x.mul(nlipse.Exact.of(b.hi)), 2.01)
+        // The quotient times b is as far from a as the quotient is from the true one, relatively.
+        assert close(exact(a.div(b)).mul(y), x, x, 15.01)
+        // The square of a root that is off by 4 is off by 8.
+        let size = if a.hi < 0.0 { a.neg() } else { a }
+        let root = exact(size.sqrt())
+        assert close(root.mul(root), exact(size), exact(size), 8.01)
+    }
+}
+
+test "powers of e in pairs against balls" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for i in 0..300u64 {
+        // From tiny ones up to 700, of both signs.
+        let a = some(mut rng)
+        a = a.scaled(nlipse.power(rng.below(70).to_i64() - 60 - (((a.hi.to_bits() >> 52) & 2047).to_i64() - 1023)))
+        if a.hi.abs() > 700.0 || i == 0 { a = nlipse.joined(699.0 + rng.below(1000).to_f64() / 1000.0, 1e-15) }
+        let ball = nlipse.Ball.exact(exact(a)).exp(300)
+        let power = nlipse.Exact { m: ball.m.clone(), e: ball.e }
+        let less = power.sub(nlipse.Exact.of(1.0))
+        let found = exact(a.expm1())
+        if a.hi.abs() <= 0.34 { assert close(found, less, less, 120.0) } else {
+            // As far off as the power is, and by 3 more.
+            let units = nlipse.Exact.of((80.0 + 3.0 * a.hi.abs()) / 3.0)
+            assert close(found, less, power.mul(units).add(if less.is_neg() { less.neg() } else { less }), 3.01)
+        }
+    }
+}

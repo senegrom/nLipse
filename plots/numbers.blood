@@ -1,0 +1,60 @@
+/// How numbers are written, and how the user may write them. The decimal sign is a point in every country.
+namespace nlipse
+
+/// Something was refused. The message tells the user what, and why.
+@derive(Eq, Show)
+pub struct Refused { pub message: str }
+
+/// How many significant digits it takes that a number one `step` away from `value` looks different: at least `least`, and at most 17,
+/// which tell any two doubles apart.
+pub fn digits_for(value: f64, step: f64, least: u64) -> u64 {
+    let digits = value.abs().log10().floor() - step.log10().floor() + 1.0
+    if digits >= 17.0 { 17 } else if digits > least.to_f64() { digits.to_u64() } else { least }
+}
+
+/// A number with so many significant digits, also zeros at the end. Very large and very small ones have an exponent.
+pub fn written(value: f64, digits: u64) -> str {
+    if !value.is_finite() { return if value.is_nan() { "no value" } else if value > 0.0 { "∞" } else { "−∞" } }
+    // A negative zero is data for the curves, but means nothing to the reader.
+    let text = std.text.fmt_f64_sci(value + 0.0, digits - 1)
+    let exponent = std.num.parse_i64(text[(text.find("e") ?? 0) + 1..text.len()]) ?? 0
+    let after_point = digits.to_i64() - 1 - exponent
+    // `fmt_f64_fixed` gives no more than 18 digits after the point.
+    if exponent < -4 || after_point < 0 || after_point > 18 { text } else { std.text.fmt_f64_fixed(value + 0.0, after_point.to_u64()) }
+}
+
+/// The shortest text that gives the same double again, for numbers that can be edited.
+pub fn shortest(value: f64) -> str {
+    if value.is_infinite() { return if value > 0.0 { "+∞" } else { "−∞" } }
+    let text = "${value + 0.0}"
+    if text.ends_with(".0") { text[0..text.len() - 2].clone() } else { text }
+}
+
+/// A number as a person writes it, also with the long minus sign that the program itself shows. `name` says in the message which one is wrong.
+fn parsed(text: str, name: str) -> f64 fails { Refused } {
+    let text = text.trim()
+    std.num.parse_f64(text.replace("−", "-").replace("∞", "inf")) ?? fail Refused { message: "$name: '$text' is not a number${if text.contains(",") { ", the decimal sign is a point" } else { "" }}" }
+}
+
+/// What the user typed as a finite number.
+pub fn typed_number(text: str, name: str) -> f64 fails { Refused } {
+    let value = parsed(text, name)?
+    if !value.is_finite() { fail Refused { message: "$name must be finite" } }
+    value + 0.0
+}
+
+/// A whole number from 1 to `most`.
+pub fn typed_count(text: str, name: str, most: u64) -> u64 fails { Refused } {
+    let value = std.num.parse_u64(text.trim()) ?? 0
+    if value < 1 || value > most { fail Refused { message: "$name must be a whole number from 1 to $most" } }
+    value
+}
+
+/// The parameter of a family, for which "∞", "inf" and "-infinity" are numbers too.
+pub fn Family.typed_parameter(f: Family, text: str) -> f64 fails { Refused } {
+    let .Some(p) = f.parameter() else { return 1.0 }
+    let value = parsed(text, p.letter)?
+    if f == .PowerMean && value.is_nan() { fail Refused { message: "p must be a number, or +∞ or −∞" } }
+    if f != .PowerMean && !(value > 0.0 && value < std.f64.INFINITY) { fail Refused { message: "${p.letter} must be a finite number greater than zero" } }
+    value + 0.0
+}

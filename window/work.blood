@@ -1,0 +1,66 @@
+/// The pictures. One thread waits for orders and has the other processors help it, so the window never waits for a picture.
+namespace nlipse_window
+
+struct Job {
+    number: u64
+    window: u64
+    setup: nlipse.Setup
+    levels: nlipse.Leveling
+    /// While something moves the levels stay as they are.
+    moving: bool
+    frame: nlipse.Frame
+    look: nlipse.Look
+    /// The values, row by row, if they are there already.
+    rows: Vec<Vec<f64>>
+}
+
+/// The pixels are red, green, blue and opacity, row by row from the top.
+struct Done { plot: nlipse.Plot, pixels: Vec<u8>, levels: nlipse.Leveling, frame: nlipse.Frame, took: u64 }
+
+/// What the picture has to show now.
+fn State.job(mut s: State, window: u64) -> Job {
+    let rows = s.values()
+    s.making = .Some((s.now(), s.setup.clone()))
+    let look = nlipse.Look { shaded: s.setup.shaded, extremes: s.setup.extremes, legend: s.setup.legend, selected: s.selected, scale: s.area.across.to_f64() }
+    Job { number: s.orders, window, setup: s.setup.clone(), levels: s.levels, moving: s.is_moving(), frame: s.now(), look, rows }
+}
+
+/// Whether the picture that is being made has the values that are wanted now.
+fn State.is_wanted(s: State) -> bool { s.making is .Some((frame, setup)) && frame == s.now() && setup.family == s.setup.family && setup.parameter == s.setup.parameter && setup.foci == s.setup.foci }
+
+/// The values of the last picture, if only levels, colours or marks have changed since then. They are taken from the plot that is shown.
+fn State.values(mut s: State) -> Vec<Vec<f64>> {
+    let .Some(p) = std.mem.take(mut s.plot) else { return [] }
+    let rows: Vec<Vec<f64>> = if s.frame == .Some(s.now()) && p.picture.is_of(s.setup) { std.mem.take(mut p.picture.rows) } else { [] }
+    s.plot = .Some(p)
+    rows
+}
+
+/// A picture that takes less time, in nanoseconds, is finished even if a newer one is wanted, or many changes in a row would show none.
+const PATIENCE: u64 = 300_000_000
+
+/// Works until the orders end. What it shares with the window's thread are two channels and a number; a struct that holds the channels
+/// cannot be shared.
+fn work(orders: std.sync.Channel<Job>, finished: std.sync.Channel<Option<Done>>, newest: std.sync.Atomic<u64>) needs { std.tasks.Tasks, Bell } {
+    while true {
+        let job = orders.recv() catch { std.sync.ChannelClosed {} => break }
+        let window = job.window
+        let _ = finished.send(job.done(newest))
+        let _ = Bell.ring(window, WAKE, 0, 0, 0)
+    }
+}
+
+/// Nothing if the picture was given up, because a newer one is wanted.
+fn Job.done(move j: Job, newest: std.sync.Atomic<u64>) -> Option<Done> needs { std.tasks.Tasks } {
+    let (started, number, field, (xs, ys), rows) = (std.perf.now_ns(), j.number, j.setup.field(), j.frame.places(), std.mem.take(mut j.rows))
+    if rows.is_empty() {
+        rows = std.tasks.par_map_dynamic(ys, 4, { y => if newest.load(.Relaxed) == number || std.perf.now_ns() - started < PATIENCE { field.row(xs, y) } else { [] } })
+    }
+    if rows.any({ row => row.is_empty() }) { return .None }
+    let picture = nlipse.Picture.of_rows(field, xs, ys, move rows)
+    let (levels, extent) = (j.levels, picture.extent(j.setup.in_ratios))
+    if extent is .Some(e) && (!j.moving || levels.fit_due) { levels.settle(e, j.setup.in_ratios) }
+    let plot = nlipse.Plot.of(move picture, extent, levels.shown, j.setup.count, j.setup.in_ratios, j.look)
+    let pixels = plot.canvas(false).pixels
+    .Some(Done { plot: move plot, pixels: move pixels, levels, frame: j.frame, took: std.perf.now_ns() - started })
+}

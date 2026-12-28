@@ -1,0 +1,164 @@
+/// Numbers that are known up to an error, for powers and logarithms, which no whole number of steps can hold.
+namespace nlipse
+
+/// Every number from `m - r` to `m + r`, times two to the power of `e`. What it stands for is always one of them.
+struct Ball { m: std.bigint.BigInt, r: std.bigint.BigInt, e: i64 }
+
+/// What `compute` comes to, rounded correctly. It is asked for more and more digits until all numbers in its ball round to the same
+/// double. A sum that may be negative is `signed`: then a zero has the sign of what it stands for, and one of nothing at all is 0.0.
+fn refined(signed: bool, compute: |u64| -> Ball) -> f64 {
+    let bits = FIRST_BITS
+    loop {
+        let found = compute(bits)
+        let (a, b) = (nearest(found.m.sub(found.r), found.e), nearest(found.m.add(found.r), found.e))
+        if a == 0.0 && b == 0.0 && (!signed || bits >= LAST_BITS) { return 0.0 }
+        if a.to_bits() == b.to_bits() { return a }
+        // As good as on the border between two doubles, where the even one counts.
+        if bits >= LAST_BITS { return if a.to_bits() & 1 == 0 { a } else { b } }
+        bits *= 2
+    }
+}
+
+fn whole(n: u64) -> std.bigint.BigInt { std.bigint.BigInt.from_u64(n) }
+
+fn Ball.exact(a: Exact) -> Ball { Ball { m: a.m.clone(), r: whole(0), e: a.e } }
+
+fn Ball.number(n: u64) -> Ball { Ball { m: whole(n), r: whole(0), e: 0 } }
+
+/// Nothing is known but that it is no larger than any number that comes up here.
+fn Ball.unknown() -> Ball { Ball { m: whole(0), r: whole(1), e: 1i64 << 62 } }
+
+fn Ball.is_nothing(a: Ball) -> bool { a.m.is_zero() && a.r.is_zero() }
+
+/// The exponent of a power of two above all of its numbers.
+fn Ball.top(a: Ball) -> i64 { std.num.max(a.m.bit_len(), a.r.bit_len()).to_i64() + 1 + a.e }
+
+/// Cuts it to about `bits` digits. What is cut off counts as error.
+fn Ball.cut(a: Ball, bits: u64) -> Ball {
+    let length = std.num.max(a.m.bit_len(), a.r.bit_len())
+    if length <= bits { return a.clone() }
+    Ball { m: a.m.shr(length - bits), r: a.r.shr(length - bits).add(whole(2)), e: a.e + (length - bits).to_i64() }
+}
+
+fn Ball.neg(a: Ball) -> Ball { Ball { m: a.m.neg(), r: a.r.clone(), e: a.e } }
+
+fn Ball.add(a: Ball, b: Ball, bits: u64) -> Ball {
+    if a.is_nothing() { return b.cut(bits) }
+    if b.is_nothing() { return a.cut(bits) }
+    if a.top() < b.top() { return b.add(a, bits) }
+    let (large, small) = (a.clone(), b.clone())
+    // Room for all digits that count.
+    let room = std.num.max(bits.to_i64() - large.m.bit_len().to_i64(), 0)
+    let e = large.e - room
+    if small.top() <= e { return Ball { m: large.m.shl(room.to_u64()), r: large.r.shl(room.to_u64()).add(whole(1)), e }.cut(bits) }
+    let low = std.num.min(large.e, small.e)
+    let (up, over) = ((large.e - low).to_u64(), (small.e - low).to_u64())
+    Ball { m: large.m.shl(up).add(small.m.shl(over)), r: large.r.shl(up).add(small.r.shl(over)), e: low }.cut(bits)
+}
+
+fn Ball.sub(a: Ball, b: Ball, bits: u64) -> Ball { a.add(b.neg(), bits) }
+
+fn Ball.mul(a: Ball, b: Ball, bits: u64) -> Ball {
+    let r = a.m.abs().mul(b.r).add(b.m.abs().mul(a.r)).add(a.r.mul(b.r))
+    Ball { m: a.m.mul(b.m), r, e: a.e + b.e }.cut(bits)
+}
+
+/// `b` must not reach zero, or nothing is known.
+fn Ball.div(a: Ball, b: Ball, bits: u64) -> Ball {
+    let size = b.m.abs()
+    let least = size.sub(b.r)
+    if !least.is_pos() { return Ball.unknown() }
+    let up = std.num.max(bits.to_i64() + size.bit_len().to_i64() - a.m.bit_len().to_i64(), 0).to_u64() + 1
+    let zero = (whole(0), whole(0))
+    let (m, _) = a.m.shl(up).div_rem(b.m) ?? zero
+    // How far off a quotient is whose two numbers are off by their errors.
+    let (r, _) = a.r.mul(size).add(a.m.abs().mul(b.r)).shl(up).div_rem(size.mul(least)) ?? zero
+    Ball { m, r: r.add(whole(2)), e: a.e - b.e - up.to_i64() }.cut(bits)
+}
+
+/// The square root of an exact number that is not negative.
+fn root_of(square: Exact, bits: u64) -> Ball {
+    if square.is_zero() { return Ball.number(0) }
+    let fine = bits.to_i64() - (square.top() >> 1)
+    let (steps, all) = Root { minus: false, over: square.clone(), under: Exact.of(1.0) }.steps(fine)
+    Ball { m: steps, r: whole(if all { 0 } else { 1 }), e: -fine }
+}
+
+/// The natural logarithm of 2 in steps of two to the power of `-fine`, too small by less than two.
+fn ln_two(fine: u64) -> std.bigint.BigInt {
+    // 18 artanh(1/26) - 2 artanh(1/4801) + 8 artanh(1/8749), with some digits more than asked for.
+    let one = whole(1).shl(fine + 32)
+    let sum = artanh_of_part(one, 26).mul(whole(18)).sub(artanh_of_part(one, 4801).mul(whole(2))).add(artanh_of_part(one, 8749).mul(whole(8)))
+    sum.shr(32)
+}
+
+/// `one` times the area tangent of `1 / n`: its powers, each divided by its odd exponent.
+fn artanh_of_part(one: std.bigint.BigInt, n: u64) -> std.bigint.BigInt {
+    let (power, sum, k) = (one.div(whole(n)) ?? whole(0), whole(0), 1u64)
+    while !power.is_zero() {
+        sum = sum.add(power.div(whole(k)) ?? whole(0))
+        power = power.div(whole(n * n)) ?? whole(0)
+        k += 2
+    }
+    sum
+}
+
+/// e to the power of `a`.
+fn Ball.exp(a: Ball, bits: u64) -> Ball {
+    if a.is_nothing() { return Ball.number(1) }
+    // Beyond that no exponent can tell how large or small it is.
+    if a.top() > 61 {
+        if a.m.abs() <= a.r { return Ball.unknown() }
+        return if a.m.is_neg() { Ball { m: whole(0), r: whole(1), e: -(1i64 << 61) } } else { Ball { m: whole(1), r: whole(0), e: 1i64 << 61 } }
+    }
+    // As many halvings as make the series about as long. All is counted in steps of two to the power of -fine.
+    let halvings = whole_root(whole(bits)).to_u64_wrapping()
+    let fine = bits + 2 * halvings + 32 + std.num.max(a.top(), 0).to_u64()
+    let error = scaled_up(a.r, a.e, fine).add(whole(1))
+    if error.bit_len() > fine { return Ball.unknown() }
+    let (steps, two) = (scaled(a.m, a.e, fine), ln_two(fine))
+    // So many times ln 2, and what is left, from 0 up to ln 2. Both ln 2 and the number itself may be off by two steps.
+    let (quotient, rest) = steps.div_rem(two) ?? (whole(0), whole(0))
+    let (times, left) = if rest.is_neg() { (quotient.sub(whole(1)), rest.add(two)) } else { (quotient, rest) }
+    let part = left.shr(halvings)
+    let (sum, term, n) = (whole(1).shl(fine), whole(1).shl(fine), 1u64)
+    while !term.is_zero() {
+        term = term.mul(part).shr(fine).div(whole(n)) ?? whole(0)
+        sum = sum.add(term)
+        n += 1
+    }
+    for _ in 0..halvings { sum = sum.mul(sum).shr(fine) }
+    // Each term is off by less than two steps, and so is what was halved. Squaring doubles that every time, and once more as the number grows
+    // to no more than 2. An error of the exponent counts at most fourfold.
+    let r = whole(2 * n + 6).shl(halvings + 2).add(error.add(times.abs().mul(whole(2))).mul(whole(4)))
+    Ball { m: sum, r, e: times.to_i64_wrapping() - fine.to_i64() }.cut(bits)
+}
+
+/// `m` times two to the power of `e` in steps of two to the power of `-fine`, rounded down.
+fn scaled(m: std.bigint.BigInt, e: i64, fine: u64) -> std.bigint.BigInt {
+    let up = e + fine.to_i64()
+    if up >= 0 { m.shl(up.to_u64()) } else { m.shr((-up).to_u64()) }
+}
+
+fn scaled_up(m: std.bigint.BigInt, e: i64, fine: u64) -> std.bigint.BigInt { scaled(m.neg(), e, fine).neg() }
+
+/// The natural logarithm. Nothing is known if `a` reaches zero.
+fn Ball.ln(a: Ball, bits: u64) -> Ball {
+    if !a.m.sub(a.r).is_pos() { return Ball.unknown() }
+    // A first guess in doubles. The number divided by e to the power of the guess is 1 + d with a tiny d, whose logarithm is
+    // d - d^2/2 + d^3/3 and so on.
+    let length = a.m.bit_len()
+    let guess = nearest(a.m, -length.to_i64()).ln() + (length.to_i64() + a.e).to_f64() * 0.6931471805599453
+    let (work, first) = (bits + 32, Ball.exact(Exact.of(guess)))
+    let d = a.mul(first.neg().exp(work), work).sub(Ball.number(1), work)
+    if d.is_nothing() { return first }
+    if d.top() > -20 { return Ball.unknown() }
+    let (sum, power, n) = (d.clone(), d.clone(), 1u64)
+    while power.top() > -work.to_i64() {
+        n += 1
+        power = power.mul(d, work).neg()
+        sum = sum.add(power.div(Ball.number(n), work), work)
+    }
+    // All further terms together are less than the last one.
+    first.add(Ball { m: sum.m, r: sum.r, e: sum.e }.add(Ball { m: whole(0), r: whole(1), e: power.top() }, work), work)
+}

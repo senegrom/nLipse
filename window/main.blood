@@ -1,0 +1,165 @@
+/// nLipse: curves with several focal points, drawn while the points are moved.
+///
+///     blood build --release nlipse_window.main -o nlipse.exe
+namespace nlipse_window
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
+    provide { ui.WindowHost, Windows, Bell, std.tasks.PoolTasks } {
+        provide { Outside.Live } {
+            let r = ui.app.Runner.open<Win, Msg>()
+            defer r.close()
+            run(mut r, mut State.new(last_session()))
+            // Nobody would see why the program ended: it has neither a window nor a console.
+            if r.open_error_count() > 0 { tell("nLipse", "Windows could not open the window. Is there a driver for the graphics card?"); return 2 }
+            0
+        }
+    }
+}
+
+/// Goes on until the window is closed.
+fn run(mut r: ui.app.Runner<Win, Msg>, mut s: State) needs { ui.WindowHost, Bell, Outside, std.tasks.Tasks, std.sys.Env, std.sys.Fs } {
+    let (orders, finished, newest) = (std.sync.Channel.new<Job>(0), std.sync.Channel.new<Option<Done>>(0), std.sync.Atomic.new<u64>(0))
+    let (looked, kept) = (0u64, 0u64)
+    s.dark = Outside.dark()
+    // The first round is not to wait for anything to happen.
+    r.wake_now()
+    let small = true
+    scope {
+        let worker = fork { work(orders, finished, newest) }
+        while turn(mut r, mut s, orders, finished, newest) {
+            if small { small = false; Outside.enlarge(r.window_handle(.Main)) }
+            // The rest is done twice a second at most.
+            if r.now_ns() - looked < 500_000_000 { continue }
+            looked = r.now_ns()
+            // Windows wakes the window when its colours are changed, but does not say why.
+            s.dark = Outside.dark()
+            // When Windows shuts down it does not wait for the program, so the session is not only kept at the end.
+            if !s.is_moving() && s.orders != kept { kept = s.orders; keep_session(s) }
+        }
+        keep_session(s)
+        // What is still being computed is given up, and the window goes at once.
+        newest.store(std.u64.MAX, .Relaxed)
+        r.close()
+        orders.close()
+        worker.join_ok()
+    }
+    orders.release()
+    finished.release()
+}
+
+/// One round: the window shows what is new, waits for something to happen, at most two seconds, and deals with it. False once it is closed.
+fn turn(mut r: ui.app.Runner<Win, Msg>, mut s: State, orders: std.sync.Channel<Job>, finished: std.sync.Channel<Option<Done>>, newest: std.sync.Atomic<u64>) -> bool needs { ui.WindowHost, Outside, std.sys.Fs, std.tasks.Tasks } {
+    if !r.next(mut s, shell, draw, on) { return false }
+    // Without a window, because it could not be opened, the runner would go on for ever.
+    let .Some(info) = r.window(.Main) else { return false }
+    let area = s.area
+    let _ = r.with_window(.Main) { mut w => area = area_of(ui.Size { w: info.w, h: info.h }, w.pixel_size()) }
+    if area != s.area { s.area = area; s.stale = true }
+    if finished.try_recv() is .Ok(result) {
+        s.busy = false
+        if move result is .Some(done) {
+            // The new picture takes the number of the old one, whose memory is given back with it.
+            let image = ui.ImageId.none()
+            let _ = r.with_window(.Main) { mut w => image = w.replace_image(s.image, done.pixels, done.frame.width, done.frame.height) }
+            s.shows(image, move done)
+            r.invalidate(.Main)
+        }
+    }
+    // One picture at a time. What changes meanwhile goes into the next one. Then the one that is being made is given up, except if the next one
+    // needs the same values, and while something moves: so the plot follows the mouse however long a picture takes.
+    if s.stale && s.area.w > 1 && s.area.h > 1 {
+        if !s.busy || !s.is_moving() && !s.is_wanted() { newest.store(s.orders + 1, .Relaxed) }
+        if !s.busy {
+            s.stale = false
+            s.orders += 1
+            s.ordered = r.now_ns()
+            let job = s.job(r.window_handle(.Main))
+            s.busy = orders.send(move job) is .Ok(_)
+        }
+    }
+    // One slow picture after the other is one long wait.
+    let slow = s.busy && (s.slow || r.now_ns() - s.ordered > 500_000_000)
+    if slow != s.slow { s.slow = slow; r.invalidate(.Main) }
+    look_at(mut r, mut s)
+    // PNG and SVG files get what the picture shows, so it has to be there.
+    if s.ask is .Some(what) && (what is .Save | .Load || s.plot is .Some(_) && !s.stale && !s.busy && !s.is_moving()) {
+        s.ask = .None
+        // The program stands still here until the user has answered.
+        if Outside.file(r.window_handle(.Main), what) is .Some(path) { let _ = r.send(mut s, .Main, carried_out(s, what, path), on) }
+    }
+    true
+}
+
+/// What the package leaves to the program: over a text field the mouse gets the shape of a caret, and the panel is looked after.
+fn look_at(mut r: ui.app.Runner<Win, Msg>, mut s: State) needs { ui.WindowHost } {
+    let .Some(i) = r.find_slot(.Main) else { return }
+    let (slot, changed, due) = (r.take_slot(i), false, false)
+    if move slot is .Some(w) {
+        let _ = w.sh.set_cursor(if w.session.scene.field_route(w.session.scene.hovered()) is .Some(_) { .Text } else { .Default })
+        changed = s.arrange(mut w.session.scene)
+        due = w.session.has_work()
+        r.restore_slot(i, move w)
+    }
+    if changed { r.invalidate(.Main) }
+    // What is to be drawn is looked at right after that, and not only when something happens again.
+    if changed || due { r.wake_now() }
+}
+
+fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    let kind = ui.app.WindowKind.Standard { initial_size: ui.app.Size.new(WIDTH, HEIGHT), min: .Some(ui.app.Size.new(720.0, 500.0)) }
+    sh.window_with(.Main, "nLipse", ui.app.WindowSpec { kind, theme: s.theme() })
+    // With it the window stays open until `cmds.quit()`.
+    sh.on_close(.Close)
+    sh.on_change { info => .Changed { focused: info.focused } }
+}
+
+/// Reads or writes a file, and says what came of it.
+fn carried_out(s: State, what: Ask, path: str) -> Msg needs { std.sys.Fs, std.tasks.Tasks } {
+    let why = try {
+        match what {
+            .Load => {
+                // The largest setup has less than a tenth of that. A film would not fit into memory.
+                if std.sys.Fs.stat(path)?.len > 1_000_000 { fail nlipse.Refused { message: "This is not a setup of nLipse" } }
+                return .Loaded { setup: nlipse.Setup.read(std.sys.Fs.read_text(path)?)? }
+            }
+            .Save => std.sys.write_text(path, s.kept().text())?
+            .Svg => if s.plot is .Some(p) { std.sys.write_text(path, p.svg(s.setup))? }
+            .Png => if s.plot is .Some(p) {
+                let c = p.canvas()
+                std.sys.Fs.write(path, image.png_encode(image.Image { w: c.width.to_u32(), h: c.height.to_u32(), pixels: move c.pixels })?)?
+            }
+        }
+        return .Said { message: "Saved $path${if what is .Svg && s.setup.shaded { ", without the shades" } else { "" }}" }
+    } catch {
+        std.sys.IoError { kind, .. } => reason(kind)
+        std.Malformed { .. } => "This is not a text file (UTF-8)"
+        nlipse.Refused { message } => message
+        _ => "The plot does not fit into a PNG file"
+    }
+    .Failed { title: match what { .Save => "The setup was not saved", .Load => "The setup was not loaded", _ => "The export failed" }, message: "$path\n$why" }
+}
+
+fn reason(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "There is no such file or folder"
+        .Denied => "Windows does not permit it, or another program has the file open"
+        _ => "The system says: $kind"
+    }
+}
+
+fn session_folder() -> str needs { std.sys.Env } { "${std.sys.Env.var("APPDATA") ?? "."}\\nLipse" }
+
+/// The plot of the last session, or at the first start that of the Java version, if there is one.
+fn last_session() -> nlipse.Setup needs { std.sys.Env, std.sys.Fs } {
+    for path in ["${session_folder()}\\session.properties", "${std.sys.Env.var("USERPROFILE") ?? "."}\\.nlipse-session.properties"] {
+        let text = std.sys.Fs.read_text(path) ?? ""
+        if (try nlipse.Setup.read(text)) is .Ok(setup) { return setup }
+    }
+    nlipse.Setup.first()
+}
+
+/// A session that cannot be kept is no reason to disturb anybody.
+fn keep_session(s: State) needs { std.sys.Env, std.sys.Fs } {
+    let folder = session_folder()
+    let _ = try { std.sys.Fs.make_dir_all(folder)?; std.sys.write_text("$folder\\session.properties", s.kept().text())? }
+}

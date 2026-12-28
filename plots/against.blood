@@ -1,0 +1,53 @@
+/// Holds the fields against a table of what the Java version of nLipse computes (reference/java/nlipse/math/Reference.java says what is in it).
+///
+///     blood run --release nlipse.against.main -- reference/fields.txt
+namespace nlipse.against
+
+pub struct Outcome { pub counts: Map<str, u64>, pub wrong: Vec<str> }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let started = std.perf.now_ns()
+    let found = compare(std.sys.Fs.read_text(std.os.args()[0])?)
+    for (family, _) in nlipse.FAMILIES { std.sys.Stdio.write_out("$family ${found.counts.get(family) ?? 0}\n")? }
+    std.sys.Stdio.write_out("${found.wrong.len()} differ, ${(std.perf.now_ns() - started) / 1_000_000} ms\n")?
+    for i in 0..std.num.min(found.wrong.len(), 20) { std.sys.Stdio.write_out("${found.wrong[i]}\n")? }
+    if found.wrong.is_empty() { 0 } else { 1 }
+}
+
+/// How many values of each family there are, and which come out differently here: a single one in any bit, one for a picture in its first 24
+/// binary digits or its sign.
+pub fn compare(text: str) -> Outcome {
+    let (name, parameter, foci, field) = ("", 1.0f64, Vec.new<nlipse.Focus>(), Option<nlipse.Field>.None)
+    let found = Outcome { counts: Map.new(), wrong: [] }
+    for line in std.text.lines(text) {
+        let parts = std.text.split(line, " ")
+        if parts[0] == "field" { name = parts[1].clone(); parameter = number(parts[2]); foci = []; field = .None }
+        if parts[0] == "focus" { foci.push(nlipse.Focus { x: number(parts[1]), y: number(parts[2]), weight: number(parts[3]) }) }
+        if parts[0] != "at" { continue }
+        // A picture has no other places.
+        let (x, y) = (number(parts[1]), number(parts[2]))
+        if !x.is_finite() || !y.is_finite() { continue }
+        if field is .None { for (one, family) in nlipse.FAMILIES { if one == name { field = .Some(nlipse.Field.new(family, foci, parameter)) } } }
+        let .Some(f) = field else { continue }
+        // Where nothing is computed because a rule says what the value is, Java's single value stands for the exact one.
+        let right = number(parts[if parts[6].starts_with("-") { 3 } else { 6 }])
+        let _ = found.counts.insert(name.clone(), (found.counts.get(name) ?? 0) + 1)
+        let (single, seen) = (f.value(x, y), f.row([x], y)[0])
+        for (kind, mine, good) in [("single", single, same(single, right)), ("picture", seen, looks_like(seen, right))] {
+            if !good { found.wrong.push("$kind $name ${bits(parameter)} of ${foci.len()} at ${parts[1]} ${parts[2]}: ${bits(mine)}, right is ${bits(right)}") }
+        }
+    }
+    found
+}
+
+fn number(text: str) -> f64 { std.f64.from_bits(std.num.parse_u64_radix(text, 16) ?? 0) }
+
+fn bits(value: f64) -> str { std.text.fmt_hex_u64(value.to_bits(), 16) }
+
+fn same(a: f64, b: f64) -> bool { a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()) }
+
+/// Whether nobody could tell the one from the other in a picture. It needs the sign, that of a zero too, and of values below 1e-300 no
+/// more.
+pub fn looks_like(a: f64, right: f64) -> bool {
+    same(a, right) || (a.to_bits() ^ right.to_bits()) >> 63 == 0 && ((a - right).abs() <= right.abs() * 5.960464477539063e-8 || a.abs() < 1e-300 && right.abs() < 1e-300)
+}

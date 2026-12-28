@@ -1,0 +1,96 @@
+/// A picture of a field: its values, the range of them that is shown, and their shades.
+namespace nlipse
+
+/// The part of the plane that a picture shows. `left` is less than `right`, and `bottom` less than `top`.
+@derive(Copy, Eq)
+pub struct View { pub left: f64, pub right: f64, pub bottom: f64, pub top: f64 }
+
+/// Whether it runs from smaller to larger numbers, and none of them is so large that the square of a distance is no good double.
+pub fn View.is_good(v: View) -> bool { v.left < v.right && v.bottom < v.top && [v.left, v.right, v.bottom, v.top].all { edge => edge.abs() <= 1e100 } }
+
+pub struct Picture {
+    field: Field
+    /// The places of the columns, and of the rows.
+    pub xs: Vec<f64>
+    pub ys: Vec<f64>
+    /// The values, row by row from the top.
+    pub rows: Vec<Vec<f64>>
+}
+
+pub fn Picture.in_frame(field: Field, frame: Frame) -> Picture needs { std.tasks.Tasks } {
+    let (xs, ys) = frame.places()
+    Picture { field: field.clone(), rows: field.picture(xs, ys), xs, ys }
+}
+
+/// Whether it shows the field of a setup.
+pub fn Picture.is_of(p: Picture, s: Setup) -> bool { p.field.family == s.family && p.field.parameter == s.parameter && p.field.given == s.foci }
+
+/// A picture whose values are there already.
+pub fn Picture.of_rows(field: Field, xs: Vec<f64>, ys: Vec<f64>, move rows: Vec<Vec<f64>>) -> Picture { Picture { field: field.clone(), xs: xs.clone(), ys: ys.clone(), rows: move rows } }
+
+/// The smallest and the largest value of a picture, where they are, and what range of values shades and fitted levels span.
+@derive(Copy)
+pub struct Extent {
+    pub least: f64
+    pub most: f64
+    pub least_at: (f64, f64)
+    pub most_at: (f64, f64)
+    pub from: f64
+    pub to: f64
+}
+
+/// Nothing if no place has a finite value.
+pub fn Picture.extent(p: Picture, in_ratios: bool) -> Option<Extent> needs { std.tasks.Tasks } {
+    let (least, most, least_at, most_at) = (std.f64.INFINITY, -std.f64.INFINITY, (0.0f64, 0.0f64), (0.0f64, 0.0f64))
+    let of_rows = std.tasks.par_map_dynamic(p.rows, 8, { row => ends_of(row) })
+    for row in 0..of_rows.len() {
+        let .Some((first, last)) = of_rows[row] else { continue }
+        if p.rows[row][first] < least { least = p.rows[row][first]; least_at = (p.xs[first], p.ys[row]) }
+        if p.rows[row][last] > most { most = p.rows[row][last]; most_at = (p.xs[last], p.ys[row]) }
+    }
+    if least > most { return .None }
+    let (from, to) = (least, most)
+    if in_ratios && p.middle(0.0) is .Some((low, high)) && low < high {
+        // To equal ratios a zero is a pole too.
+        from = low
+        to = high
+    } else if p.field.has_pole() && p.middle(-std.f64.INFINITY) is .Some((low, high)) && low < high {
+        // The one place nearest to a pole has a value far beyond the rest of the picture.
+        from = std.f64.max(least, low - (high - low))
+        to = std.f64.min(most, high + (high - low))
+    }
+    .Some(Extent { least, most, least_at, most_at, from, to })
+}
+
+/// Where the smallest and the largest finite value of a row are.
+fn ends_of(row: Vec<f64>) -> Option<(u64, u64)> {
+    let (least, most, first, last) = (std.f64.INFINITY, -std.f64.INFINITY, 0u64, 0u64)
+    for i in 0..row.len() {
+        let value = row[i]
+        if value < least && value > -std.f64.INFINITY { least = value; first = i }
+        if value > most && value < std.f64.INFINITY { most = value; last = i }
+    }
+    if least > most { .None } else { .Some((first, last)) }
+}
+
+/// Between which bounds the middle 98 percent of the finite values above `limit` are, judged by some 128 by 128 of them.
+fn Picture.middle(p: Picture, limit: f64) -> Option<(f64, f64)> {
+    let (down, across) = ((p.ys.len() + 127) / 128, (p.xs.len() + 127) / 128)
+    let some: Vec<f64> = []
+    for row in 0..p.ys.len() {
+        if row % down != 0 { continue }
+        for column in 0..p.xs.len() {
+            let value = p.rows[row][column]
+            if column % across == 0 && value > limit && value < std.f64.INFINITY { some.push(value) }
+        }
+    }
+    if some.is_empty() { return .None }
+    some.sort_unstable()
+    .Some((some[some.len() / 100], some[some.len() - 1 - some.len() / 100]))
+}
+
+/// Which of the 256 shades a value has. What is not a number has the first.
+pub fn Extent.shade_of(e: Extent, value: f64) -> u64 {
+    if value >= e.to && value > e.from { return 255 }
+    if value > e.from { ((value - e.from) / (e.to - e.from) * 255.0).round().to_u64() } else { 0 }
+}

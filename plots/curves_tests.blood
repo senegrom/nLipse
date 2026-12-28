@@ -1,0 +1,69 @@
+/// Pictures as a whole, against Java's and at places where it is easy to go wrong.
+namespace nlipse.curves_tests
+
+test "pictures have the range, the levels, the shades and the curves that Java's have" {
+    let text = provide { std.sys.SystemFs } { std.sys.Fs.read_text("reference/curves.txt")? }
+    let found = provide { std.tasks.PoolTasks } { nlipse.against_curves.compare(text) }
+    assert found.scenes == 78 && found.pieces == 7170 && found.wrong == []
+}
+
+/// The curves of a level through given values, one unit from place to place. Between them the field has the same value everywhere: 0, or 1
+/// for a Cassini product.
+fn told(rows: Vec<Vec<f64>>, level: f64, family: nlipse.Family = .Sum) -> str needs { std.tasks.Tasks } {
+    let (xs, ys) = ([i.to_f64() for i in 0..rows[0].len()], [i.to_f64() for i in 0..rows.len()])
+    let picture = nlipse.Picture { field: nlipse.Field.new(family, [], 1.0), xs, ys, rows: rows.clone() }
+    let curves: Vec<str> = []
+    for c in picture.curves([level])[0] {
+        let words = ["${p.0},${p.1}" for p in c.points]
+        curves.push(std.text.join(words, " "))
+    }
+    std.text.join(curves, " | ")
+}
+
+test "a curve goes around a hill, ends at the border and at places without a value" {
+    provide { std.tasks.PoolTasks } {
+        assert told([[3.0, 3.0, 3.0], [3.0, 5.0, 3.0], [3.0, 3.0, 3.0]], 4.0) == "1.0,0.5 0.5,1.0 1.0,1.5 1.5,1.0 1.0,0.5"
+        assert told([[3.0, 5.0, 6.0], [3.0, 5.0, 6.0], [3.0, 5.0, 6.0]], 4.0) == "0.5,0.0 0.5,1.0 0.5,2.0"
+        assert told([[3.0, 5.0], [3.0, 5.0], [std.f64.NAN, 5.0], [3.0, 5.0], [3.0, 5.0]], 4.0) == "0.5,0.0 0.5,1.0 | 0.5,3.0 0.5,4.0"
+    }
+}
+
+test "a closed curve comes back to its first point once, also through a corner" {
+    provide { std.tasks.PoolTasks } {
+        let hill: Vec<Vec<f64>> = [[3.0, 3.0, 3.0, 3.0, 3.0], [3.0, 3.0, 4.0, 3.0, 3.0], [3.0, 4.0, 6.0, 4.0, 3.0], [3.0, 3.0, 4.0, 3.0, 3.0], [3.0, 3.0, 3.0, 3.0, 3.0]]
+        assert told(hill, 4.0) == "2.0,1.0 1.0,2.0 2.0,3.0 3.0,2.0 2.0,1.0"
+    }
+}
+
+test "the smallest and the largest value are finite" {
+    provide { std.tasks.PoolTasks } {
+        let rows: Vec<Vec<f64>> = [[-std.f64.INFINITY, 1.0, 2.0], [std.f64.NAN, 3.0, std.f64.INFINITY]]
+        let picture = nlipse.Picture { field: nlipse.Field.new(.Sum, [], 1.0), xs: [0.0, 1.0, 2.0], ys: [1.0, 0.0], rows }
+        assert picture.extent(false) is .Some(e) && e.least == 1.0 && e.most == 3.0 && e.least_at == (1.0, 1.0) && e.most_at == (1.0, 0.0)
+    }
+}
+
+test "at a saddle the hyperbolas of the cell decide, and in a tie the value in the middle" {
+    provide { std.tasks.PoolTasks } {
+        let rows: Vec<Vec<f64>> = [[7.0, 5.0], [5.0, 7.0]]
+        assert told(rows, 5.5) == "0.75,0.0 1.0,0.25 | 0.25,1.0 0.0,0.75"
+        assert told(rows, 6.5) == "0.25,0.0 0.0,0.25 | 1.0,0.75 0.75,1.0"
+        // The field is 0 in the middle, or 1.
+        assert told([[1.5, 0.5], [0.5, 1.5]], 1.0) == "0.5,0.0 0.0,0.5 | 1.0,0.5 0.5,1.0"
+        assert told([[1.5, 0.5], [0.5, 1.5]], 1.0, .Cassini) == "0.5,0.0 1.0,0.5 | 0.5,1.0 0.0,0.5"
+    }
+}
+
+test "a negative zero is below 0" {
+    provide { std.tasks.PoolTasks } {
+        assert told([[0.0, 1.0], [0.0, 1.0]], 0.0) == "" && told([[-0.0, 1.0], [-0.0, 1.0]], 0.0) != ""
+    }
+}
+
+test "levels are fewer where doubles do not tell them apart, and 0 is one of them" {
+    assert nlipse.levels(1.0, 9.0, 5, false) == [1.0, 3.0, 5.0, 7.0, 9.0] && nlipse.levels(2.0, 2.0, 5, false) == [2.0]
+    let near = std.f64.from_bits(1.0f64.to_bits() + 2)
+    assert nlipse.levels(1.0, near, 9, false).len() == 3 && nlipse.levels(1.0, near, 9, true).len() == 3
+    assert nlipse.levels(-1.7e308, 1.7e308, 3, false) == [-1.7e308, 0.0, 1.7e308]
+    assert nlipse.levels(-1.0, 0.5, 16, false)[10] == 0.0 && nlipse.levels(1.0, 100.0, 3, true).len() == 3
+}

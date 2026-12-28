@@ -1,0 +1,35 @@
+/// How long the values of a picture take, on one processor, for each family: the scenes of reference/java/nlipse/math/Frames.java. It gives
+/// nanoseconds for a value, how many of a thousand needed pairs, and how many in all exact numbers.
+///
+///     blood run --release nlipse.frames.main -- WIDTH HEIGHT ROUNDS
+namespace nlipse.frames
+
+fn twelve() -> Vec<nlipse.Focus> {
+    [nlipse.Focus {
+        x: (i.to_f64() * 0.7).cos() * (1.0 + i.to_f64() * 0.08) * 4.0, y: (i.to_f64() * 0.7).sin() * (1.0 + i.to_f64() * 0.08) * 4.0,
+        weight: ((i % 5).to_f64() - 2.0) * 0.55 + 0.2,
+    } for i in 0..12u64]
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = [std.num.parse_u64(a) ?? 1 for a in std.os.args()]
+    let (width, height, rounds) = (args[0], args[1], args[2])
+    let three: Vec<nlipse.Focus> = [nlipse.Focus { x: -3.0, y: 0.0, weight: 1.0 }, nlipse.Focus { x: 3.0, y: 0.0, weight: 1.0 }, nlipse.Focus { x: 0.0, y: 4.0, weight: -1.5 }]
+    for (scene, foci, unit) in [("plain", three.clone(), 0.02f64), ("many", twelve(), 0.02), ("far", three.clone(), 600.0)] {
+        let xs = [(column.to_f64() - width.to_f64() / 2.0) * unit for column in 0..width]
+        let ys = [(height.to_f64() / 2.0 - row.to_f64()) * unit for row in 0..height]
+        for (name, family) in nlipse.FAMILIES {
+            let field = nlipse.Field.new(family, foci, if name == "POWER_MEAN" { 3.0 } else { 1.0 })
+            let (best, check) = (std.u64.MAX, 0.0f64)
+            for _ in 0..rounds {
+                let start = std.perf.now_ns()
+                for y in ys { check += field.row(xs, y)[width / 3] }
+                best = std.num.min(best, std.perf.now_ns() - start)
+            }
+            let (in_pairs, exact) = field.harder(xs, ys)
+            let share = 1000.0 / (width * height).to_f64()
+            std.sys.Stdio.write_out("$scene $name ${best / width / height} ns, pairs ${(in_pairs.to_f64() * share).round()}, exact ${exact}${if check.is_nan() { " nan" } else { "" }}\n")?
+        }
+    }
+    0
+}

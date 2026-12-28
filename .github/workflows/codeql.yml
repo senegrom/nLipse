@@ -28,8 +28,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Preserve every language reported by Default setup; no path exclusions.
-        language: [actions, java-kotlin]
+        # CodeQL does not know Blood, only the workflows themselves.
+        language: [actions]
     steps:
       - name: Check out the revision under test
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

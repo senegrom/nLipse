@@ -1,0 +1,66 @@
+/// Setups and their files, against files that the Java version has written (reference/java/nlipse/model/Setups.java).
+namespace nlipse.setup_tests
+
+fn bits(value: f64) -> str { std.text.fmt_hex_u64(value.to_bits(), 16) }
+
+/// A setup in the words of the table.
+fn told(s: nlipse.Setup) -> str {
+    let words: Vec<str> = []
+    for (name, family) in nlipse.FAMILIES { if family == s.family { words.push(name.clone()) } }
+    words.push(bits(s.parameter))
+    for f in s.foci { for value in [f.x, f.y, f.weight] { words.push(bits(value)) } }
+    words.push("levels ${bits(s.least)} ${bits(s.most)} ${s.count} view ${bits(s.view.left)} ${bits(s.view.right)} ${bits(s.view.bottom)} ${bits(s.view.top)}")
+    words.push("shown ${s.shaded} ${s.extremes} ${s.in_ratios} ${s.legend}")
+    std.text.join(words, " ")
+}
+
+test "what the Java version has saved is read to the last bit, and comes back from a file of our own" {
+    let table = provide { std.sys.SystemFs } { std.sys.Fs.read_text("reference/setups.txt")? }
+    let (right, text, count) = ("", "", 0u64)
+    for line in std.text.lines("${table}setup") {
+        if line.starts_with("|") { text = "$text${line[1..line.len()]}\r\n"; continue }
+        if !text.is_empty() {
+            let s = nlipse.Setup.read(text)?
+            assert told(s) == right && told(nlipse.Setup.read(s.text())?) == right
+            // The Java version refuses a file that lacks one of its names.
+            for one in std.text.lines(text) { if !one.starts_with("#") { assert s.text().contains("\n${one[0..one.find("=")?]}=") } }
+            count += 1
+            text = ""
+        }
+        right = line[std.num.min(line.len(), 6)..line.len()].clone()
+    }
+    assert count == 40
+}
+
+fn refusal(text: str) -> str { match try nlipse.Setup.read(text) { .Err(e) => e.message, .Ok(_) => "read" } }
+
+/// The first setup, with one line changed or taken out.
+fn changed(name: str, line: str) -> str {
+    std.text.join([if one.starts_with("$name=") { line.clone() } else { one.clone() } for one in std.text.lines(nlipse.Setup.first().text())], "\n")
+}
+
+test "a file may be written by hand" {
+    assert refusal(changed("format", "  format : 1  ")) == "read" && refusal(changed("format", "format 1")) == "read" && refusal("\u{feff}${nlipse.Setup.first().text()}") == "read"
+    assert refusal(changed("showLegend", "")) == "read" && refusal(changed("familyParameter", "familyParameter=")) == "read" && refusal(changed("antiAlias", "")) == "read"
+    assert refusal(nlipse.Setup.first().text().replace("\n", "\r")) == "read" && refusal(changed("distanceMin", "distanceMin=45")) == "read" && refusal(changed("curveCount", "curveCount=200")) == "read"
+    // What older files lack.
+    let old = nlipse.Setup.read(changed("showLegend", "logSpacing\tTRUE"))?
+    assert old.legend && old.in_ratios
+    for (name, usual) in [("GAUSSIAN", 1.0f64), ("POWER_MEAN", 1.0), ("SMOOTH_NEAREST", 0.5), ("SMOOTH_FARTHEST", 0.5)] { assert nlipse.Setup.read(changed("familyParameter", "curveType=$name"))?.parameter == usual }
+    // What comes last counts.
+    let s = nlipse.Setup.read(changed("familyParameter", "curveType=POWER_MEAN\nfamilyParameter=−∞"))?
+    assert s.family == .PowerMean && s.parameter == -std.f64.INFINITY
+}
+
+test "a file that says nonsense is refused with the name of what is wrong" {
+    for (name, line, message) in [
+        ("format", "", "This is not a setup of nLipse"), ("format", "format=99", "The file has setup format 99; this nLipse reads format 1"), ("focus.1.y", "", "The file has no entry 'focus.1.y'"),
+        ("focus.0.x", "focus.0.x=1,5", "focus.0.x: '1,5' is not a number, the decimal sign is a point"), ("focus.0.x", "focus.0.x=1e999", "focus.0.x must be finite"),
+        ("focus.count", "focus.count=0", "focus.count must be a whole number from 1 to 1000"), ("focus.count", "focus.count=1001", "focus.count must be a whole number from 1 to 1000"),
+        ("curveCount", "curveCount=201", "curveCount must be a whole number from 1 to 200"), ("curveCount", "curveCount=12.0", "curveCount must be a whole number from 1 to 200"), ("logSpacing", "logSpacing=maybe", "logSpacing must be true or false"),
+        ("distanceMin", "distanceMin=46", "distanceMin must not be larger than distanceMax"), ("viewport.xMin", "viewport.xMin=3", "viewport.xMin must be less than viewport.xMax, viewport.yMin less than viewport.yMax, and none beyond 1e100"),
+        ("viewport.yMax", "viewport.yMax=1e101", "viewport.xMin must be less than viewport.xMax, viewport.yMin less than viewport.yMax, and none beyond 1e100"), ("viewport.yMax", "viewport.yMax=-3", "viewport.xMin must be less than viewport.xMax, viewport.yMin less than viewport.yMax, and none beyond 1e100"),
+        ("familyParameter", "curveType=GAUSSIAN\nfamilyParameter=0", "familyParameter: σ must be a finite number greater than zero"),
+    ] { assert refusal(changed(name, line)) == message }
+    assert refusal(changed("curveType", "curveType=Lipse")).starts_with("curveType must be one of LIPSE, CASSIN, HYPERB") && refusal("") == "This is not a setup of nLipse"
+}
