@@ -33,14 +33,16 @@ fn Desk.picture(mut d: Desk) needs { std.tasks.Tasks } {
     d.step()
 }
 
-/// An event as the window sends it.
-fn Desk.host(mut d: Desk, kind: u32, mods: u32, a: f32, b: f32) {
+/// An event as the window sends it. Places come in sixteenths of a point.
+fn Desk.host(mut d: Desk, kind: u32, mods: u32, a: f32, b: f32) { d.send(kind, mods, (a * 16.0).round().to_i32(), (b * 16.0).round().to_i32()) }
+fn Desk.send(mut d: Desk, kind: u32, mods: u32, a: i32, b: i32) {
     d.now += 1_000_000
-    let ev = ui.engine.HostEvent { kind, mods, a: (a * 16.0).round().to_i32(), b: (b * 16.0).round().to_i32(), t_ns: d.now }
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: d.now }
     let _ = ui.engine.dispatch_host_event_with(ev, mut d.w, mut d.s, { s, mut v => draw(.Main, s, mut v) }, { mut s, move m, move c => { on(mut s, move m, mut c); move c } })
     d.step()
 }
 
+const REPEAT: u32 = 16
 const RIGHT: u32 = 0x10000
 const MIDDLE: u32 = 0x20000
 
@@ -423,7 +425,7 @@ test "a slider asks for its level and leaves the other one alone" {
 test "what is under the mouse is told with as many digits as the picture can show" {
     provide { std.tasks.PoolTasks } {
         let d = desk(plain_setup([focus(-1.0, 0.0, 1.0), focus(1.0, 0.0, 1.0)]))
-        assert d.s.reading() == "Click into the plot to add a focus, or drag one. The values under the mouse are shown here."
+        assert d.s.reading() == "Click to add a focus, or drag one"
         d.move_to(700.0, 200.0)
         assert d.s.reading() == "(2.0050, 2.9950)   F = 7.40177"
         // After the plot has changed, too.
@@ -468,79 +470,236 @@ test "the table shows as many foci as there is room for, and rolls to the select
     }
 }
 
-test "undo leads back one change after the other, and a whole movement is one change" {
+/// The pause that ends a movement of the arrow keys.
+fn Desk.rest(mut d: Desk) { d.tell(.Rest { number: d.s.rests }) }
+/// A click on a focus selects it, and the picture gets the keyboard.
+fn Desk.pick(mut d: Desk, i: u64) { let (x, y) = d.s.now().pixel(d.s.setup.foci[i].x, d.s.setup.foci[i].y); d.down(0, x.to_f32(), y.to_f32()); d.up(0, x.to_f32(), y.to_f32()) }
+const Y: u32 = 121
+const Z: u32 = 122
+fn Desk.ctrl(mut d: Desk, letter: u32) { d.feed(.Key { key: .Char { ch: letter }, mods: ui.Mods { cmd: true } }) }
+
+/// In all that an undo is about.
+fn alike(a: nlipse.Setup, b: nlipse.Setup) -> bool { a.foci == b.foci && a.family == b.family && a.parameter == b.parameter && a.view == b.view }
+
+const POWER_MEAN: u64 = 8
+test "undo leads back one change after the other, and redo forward again" {
     provide { std.tasks.PoolTasks } {
         let d = desk(plain_setup([focus(-1.0, 0.0, 1.0), focus(1.0, 0.0, 2.0)]))
-        let begin = d.s.kept()
         d.tell(.Undo)
-        assert d.s.past.is_empty() && d.s.kept() == begin
-        // A click adds one, and it is dragged at once: one step. Then a drag of its own.
-        d.down(0, 300.0, 300.0)
-        for i in 1..9u64 { d.move_to(300.0 + 10.0 * i.to_f64().to_f32(), 300.0) }
-        d.up(0, 380.0, 300.0)
-        let three = d.s.kept()
-        d.down(0, 380.0, 300.0)
-        for i in 1..9u64 { d.move_to(380.0, 300.0 + 10.0 * i.to_f64().to_f32()) }
-        d.up(0, 380.0, 380.0)
-        assert d.s.past.len() == 2 && three.foci.len() == 3 && d.s.setup.foci[2].y != three.foci[2].y
-        // Arrow keys right after each other are one, too, and again one after a pause.
-        for _ in 0..5u64 { d.key(.Right, false) }
-        d.tell(.Rest { number: d.s.rests })
-        let moved = d.s.kept()
-        d.key(.Right, false)
-        d.tell(.Rest { number: d.s.rests })
-        assert d.s.past.len() == 4
-        // What is only looked at in another way is no change.
-        for msg in [Msg.Shaded, .Shaded, .Reset, .Choose { i: 0 }] { d.tell(msg.clone()) }
-        assert d.s.past.len() == 4
-        d.tell(.RemoveOthers)
-        d.tell(.Family { i: 3, open: false })
-        d.tell(.Loaded { setup: nlipse.Setup.first() })
-        assert d.s.past.len() == 7 && d.s.kept().foci == nlipse.Setup.first().foci
-        // The same plot once more is no change either.
-        d.tell(.Loaded { setup: d.s.kept() })
-        assert d.s.past.len() == 7
-        // Back again, with the key as well.
-        d.tell(.Undo)
-        assert d.s.setup.family == nlipse.FAMILIES[3].1 && d.s.setup.foci.len() == 1
-        d.feed(.Key { key: .Char { ch: 122 }, mods: ui.Mods { cmd: true } })
-        assert d.s.setup.family == .Sum && d.s.setup.foci.len() == 1
-        d.click(control("exports/undo"))
-        assert d.s.setup.foci.len() == 3 && d.s.selected is .None
-        d.tell(.Undo)
-        assert d.s.kept().foci == moved.foci
-        d.tell(.Undo)
-        d.tell(.Undo)
-        assert d.s.kept() == three
-        d.tell(.Undo)
-        assert d.s.kept() == begin && d.s.past.is_empty()
-        // Whoever moves on at once after that can undo it as well.
-        d.tell(.Choose { i: 0 })
-        for _ in 0..3u64 {
-            d.key(.Right, false)
-            assert d.s.is_moving() && d.s.past.len() == 1 && d.s.setup.foci[0].x > -1.0
-            d.tell(.Undo)
-            assert d.s.kept() == begin && d.s.past.is_empty()
-            d.tell(.Choose { i: 0 })
+        d.tell(.Redo)
+        assert d.s.past.is_empty() && d.s.undone.is_empty()
+        // What the plot is after each change.
+        assert nlipse.FAMILIES[POWER_MEAN].1 == .PowerMean
+        let seen: Vec<nlipse.Setup> = [d.s.kept()]
+        for k in 0..9u64 {
+            match k {
+                // A click adds one, and it is dragged at once: one change. Then a drag of its own.
+                0 => { d.down(0, 300.0, 300.0); for i in 1..9u64 { d.move_to(300.0 + 10.0 * i.to_f64().to_f32(), 300.0) }; d.up(0, 380.0, 300.0) }
+                1 => { d.down(0, 380.0, 300.0); for i in 1..9u64 { d.move_to(380.0, 300.0 + 10.0 * i.to_f64().to_f32()) }; d.up(0, 380.0, 380.0) }
+                2 => for _ in 0..5u64 { d.key(.Right, false) }
+                3 => { d.rest(); d.key(.Right, false); d.rest() }
+                4 => d.tell(.RemoveOthers)
+                5 => d.tell(.Family { i: POWER_MEAN, open: false })
+                6 => d.type_into(.Parameter, "2.5")
+                7 => d.type_into(.Cell { row: 0, column: 2 }, "7")
+                _ => d.tell(.Loaded { setup: nlipse.Setup.first() })
+            }
+            // What is only looked at in another way is no change.
+            for msg in [Msg.Shaded, .Shaded, .Extremes, .Extremes, .Choose { i: 0 }] { d.tell(msg.clone()) }
+            assert "$k ${d.s.past.len()} ${alike(d.s.kept(), seen[k])}" == "$k ${k + 1} false"
+            seen.push(d.s.kept())
         }
-        d.tell(.Rest { number: d.s.rests })
-        // A number that is typed can be taken back, and not more than a hundred steps are kept.
-        for i in 0..MOST_STEPS + 20 { d.tell(.Entered { entry: .Cell { row: 0, column: 2 } }); d.tell(.Typed { entry: .Cell { row: 0, column: 2 }, text: "${i + 5}", marked: (0, 0) }); d.tell(.TypingDone) }
-        assert d.s.past.len() == MOST_STEPS && d.s.setup.foci[0].weight == (MOST_STEPS + 24).to_f64()
+        for round in 0..2u64 {
+            for k in 0..9u64 { d.tell(.Undo); assert alike(d.s.kept(), seen[8 - k]) && d.s.past.len() == 8 - k && d.s.undone.len() == k + 1 }
+            assert d.s.kept() == seen[0]
+            for k in 0..9u64 { d.tell(.Redo); assert alike(d.s.kept(), seen[k + 1]) && d.s.past.len() == k + 1 }
+            assert round == 1 || d.s.undone.is_empty()
+        }
+        // With another change there is no way forward any more.
         d.tell(.Undo)
-        assert d.s.setup.foci[0].weight == (MOST_STEPS + 23).to_f64()
+        d.tell(.Add)
+        d.tell(.Redo)
+        assert d.s.undone.is_empty() && d.s.setup.foci.len() == 2
+        // Not more than a hundred are kept.
+        for i in 0..MOST_STEPS + 20 { d.type_into(.Cell { row: 0, column: 2 }, "${i + 9}") }
+        assert d.s.past.len() == MOST_STEPS && d.s.setup.foci[0].weight == (MOST_STEPS + 28).to_f64()
+        d.tell(.Undo)
+        assert d.s.setup.foci[0].weight == (MOST_STEPS + 27).to_f64()
     }
 }
 
-test "a new focus is not laid over another one, and one curve for two equal levels is explained" {
+test "what is a movement goes by what is done, and not by the clock" {
     provide { std.tasks.PoolTasks } {
-        let d = desk(plain_setup([focus(3.0, 3.0, 1.0)]))
-        for _ in 0..3u64 { d.tell(.Add) }
-        assert [f.y for f in d.s.setup.foci[1..]] == [0.0f64, 0.0, 0.0] && d.s.setup.foci[1].x == 0.0 && (d.s.setup.foci[2].x - 0.4995).abs() < 1e-9 && (d.s.setup.foci[3].x - 0.999).abs() < 1e-9
-        d.s.levels = nlipse.Leveling.new(15.0, 15.0)
-        d.tell(.Shaded)
+        let d = desk(plain_setup([focus(-1.0, 0.0, 1.0), focus(1.0, 0.0, 2.0)]))
+        d.pick(0)
+        // A key that is held comes again only after a while: the pause is long over, but it is the same movement.
+        d.send(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_RIGHT, 0)
+        for _ in 0..5u64 { d.rest(); d.send(ui.engine.EV_KEY, REPEAT, ui.engine.HOST_KEY_RIGHT, 0) }
+        assert d.s.past.len() == 1 && d.s.setup.foci[0].x == -0.4
+        d.rest()
+        // Whatever follows at once is a change of its own.
+        for msg in [Msg.Remove, .RemoveOthers, .Add, .Family { i: 2, open: false }, .Loaded { setup: nlipse.Setup.first() }] {
+            d.key(.Right, false)
+            assert d.s.is_moving() && d.s.past.len() == 2
+            d.tell(msg.clone())
+            assert d.s.past.len() == 3
+            d.tell(.Undo)
+            assert (d.s.setup.foci[0].x + 0.3).abs() < 1e-9 && d.s.setup.foci.len() == 2 && d.s.setup.family == .Sum
+            d.tell(.Undo)
+            d.pick(0)
+            assert d.s.setup.foci[0].x == -0.4 && d.s.past.len() == 1
+        }
+        d.tell(.Undo)
+        assert d.s.setup.foci[0].x == -1.0
+        // After an undo the focus is still selected, so the next key moves it.
+        d.key(.Right, false)
+        assert d.s.setup.foci[0].x == -0.9 && d.s.past.len() == 1
+        d.tell(.Undo)
+        // A focus that is dragged about and brought back in one go has not been moved.
+        let (x, y) = d.s.now().pixel(1.0, 0.0)
+        d.down(0, x.to_f32(), y.to_f32())
+        for by in [40.0f32, 90.0, 0.0] { d.move_to(x.to_f32() + by, y.to_f32()) }
+        assert d.s.past.len() == 1
+        d.up(0, x.to_f32(), y.to_f32())
+        assert d.s.past.is_empty() && d.s.setup.foci[1].x == 1.0
+        // Removing it in the middle of a drag is a change of its own, and the drag another one.
+        d.down(0, x.to_f32(), y.to_f32())
+        d.move_to(x.to_f32() + 50.0, y.to_f32())
+        d.key(.Delete, false)
+        d.up(0, x.to_f32() + 50.0, y.to_f32())
+        assert d.s.past.len() == 2 && d.s.setup.foci.len() == 1
+        d.tell(.Undo)
+        assert d.s.setup.foci.len() == 2 && d.s.setup.foci[1].x == 1.5 && d.s.selected is .None
+        d.tell(.Undo)
+        assert d.s.setup.foci[1].x == 1.0
+        // In the middle of a drag an undo lets go.
+        d.down(0, x.to_f32(), y.to_f32())
+        d.move_to(x.to_f32() + 50.0, y.to_f32())
+        d.tell(.Undo)
+        d.move_to(x.to_f32() + 70.0, y.to_f32())
+        assert d.s.setup.foci[1].x == 1.0 && d.s.past.is_empty() && d.s.hold is .Nothing
+    }
+}
+
+test "an undo takes back only what the change was about" {
+    provide { std.tasks.PoolTasks } {
+        let begin = plain_setup([focus(-1.0, 0.0, 1.0), focus(1.0, 0.0, 2.0)])
+        let d = desk(begin)
+        d.down(0, 300.0, 300.0)
+        d.up(0, 300.0, 300.0)
+        for (entry, text) in [(Entry.Count, "25"), (.Least, "6"), (.Most, "15"), (.Left, "-3")] { d.type_into(entry, text) }
+        for msg in [Msg.Shaded, .Extremes, .InRatios] { d.tell(msg.clone()) }
         d.picture()
-        assert d.s.notes() == "The lowest and the highest level are the same, so there is one curve"
+        let set = d.s.kept()
+        d.tell(.Undo)
+        assert d.s.setup.foci.len() == 2 && d.s.kept() == nlipse.Setup { foci: d.s.setup.foci.clone(), ..set }
+        // Also what "Reset view" leads to.
+        d.host(ui.engine.EV_SCROLL, 0, 0.0, 72.0)
+        d.tell(.Add)
+        d.tell(.Undo)
+        d.tell(.Reset)
+        assert d.s.view() == set.view
+        // The levels belong to the family, so they come back with it.
+        d.tell(.Family { i: 3, open: false })
+        d.picture()
+        assert d.s.kept().least != 6.0
+        d.tell(.Undo)
+        assert d.s.kept() == nlipse.Setup { foci: d.s.setup.foci.clone(), ..set }
+        // After another setup everything does, and the view that was only looked at as well.
+        d.type_into(.Bottom, "-2")
+        d.move_to(500.0, 500.0)
+        d.host(ui.engine.EV_SCROLL, 0, 0.0, 72.0)
+        let (all, near) = (d.s.kept(), d.s.view())
+        d.tell(.Loaded { setup: nlipse.Setup.first() })
+        // The same once more, as with a double click, is no change, though the levels were found meanwhile.
+        d.picture()
+        d.tell(.Loaded { setup: nlipse.Setup.first() })
+        assert d.s.kept() != all && d.s.past.len() == 1
+        d.tell(.Undo)
+        assert d.s.kept() == all && d.s.view() == near
+        d.tell(.Reset)
+        assert d.s.view().bottom == -2.0
+        // A setup that shows only another part of the plane, or other levels, is another one.
+        for other in [nlipse.Setup { view: nlipse.View { left: 0.0, right: 1.0, bottom: 0.0, top: 1.0 }, ..d.s.kept() }, nlipse.Setup { least: 7.0, ..d.s.kept() }] {
+            let was = d.s.kept()
+            d.tell(.Loaded { setup: other.clone() })
+            assert d.s.past.len() == 1
+            d.tell(.Undo)
+            assert d.s.kept() == was && d.s.past.is_empty()
+        }
+    }
+}
+
+test "undo by the keys, also from a field, and by its button" {
+    provide { std.tasks.PoolTasks } {
+        let d = desk(plain_setup([focus(-1.0, 0.0, 1.0), focus(1.0, 0.0, 1.0)]), 1300.0)
+        // The button is grey as long as there is nothing to undo, and Tab passes it by.
+        for due in [false, true] {
+            let came: Vec<ui.Id> = []
+            for _ in 0..60u64 { d.key(.Tab, false); came.push(d.w.focused()) }
+            assert came.contains(control("exports/svg")) && came.contains(control("exports/undo")) == due
+            if !due { d.tell(.Add) }
+        }
+        d.click(control("exports/undo"))
+        assert d.s.setup.foci.len() == 2 && d.s.past.is_empty() && d.w.focused() == picture_id()
+        d.ctrl(Y)
+        assert d.s.setup.foci.len() == 3
+        d.ctrl(Z)
+        assert d.s.setup.foci.len() == 2
+        // After Enter the keyboard stays in the field.
+        d.click(cell_id(0, 2))
+        d.keys("5")
+        d.key(.Enter, false)
+        assert d.s.setup.foci[0].weight == 5.0 && d.w.focused() == cell_id(0, 2)
+        d.ctrl(Z)
+        assert d.s.setup.foci[0].weight == 1.0
+        d.click(cell_id(0, 2))
+        d.ctrl(Y)
+        assert d.s.setup.foci[0].weight == 5.0
+        // What is being typed is given up first.
+        d.click(cell_id(1, 2))
+        d.keys("75")
+        d.ctrl(Z)
+        assert d.s.typing is .None && d.s.setup.foci[1].weight == 1.0 && d.s.setup.foci[0].weight == 5.0
+        d.ctrl(Z)
+        assert d.s.setup.foci[0].weight == 1.0
+    }
+}
+
+test "a number that is taken over because its row goes out of sight can be undone, too" {
+    provide { std.tasks.PoolTasks } {
+        let d = desk(plain_setup([focus(i.to_f64() - 3.0, 0.0, 1.0) for i in 0..7u64]), 1400.0)
+        d.tell(.Entered { entry: .Cell { row: 6, column: 2 } })
+        d.tell(.Typed { entry: .Cell { row: 6, column: 2 }, text: "17", marked: (0, 0) })
+        assert d.s.rows > 6
+        d.s.area = area_of(ui.Size { w: 1340.0, h: 626.0 }, ui.PixelSize { w: 1340, h: 626 })
+        d.feed(.Resize { width: 1340.0, height: 626.0 })
+        assert d.s.rows == 3 && d.s.setup.foci[6].weight == 17.0 && d.s.past.len() == 1
+        d.tell(.Undo)
+        assert d.s.setup.foci[6].weight == 1.0
+    }
+}
+
+test "a new focus from the button is beside those that are there, and in sight" {
+    provide { std.tasks.PoolTasks } {
+        let d = desk(plain_setup([focus(0.0, 3.0, 1.0)]), 1000.0, false)
+        for _ in 0..40u64 { d.tell(.Add) }
+        let (all, v) = (d.s.setup.foci.clone(), d.s.view())
+        assert all[1].x == 0.0 && all[1].y == 0.0 && (all[2].x - 0.4995).abs() < 1e-9 && all[2].y == 0.0
+        for i in 1..all.len() {
+            assert all[i].x < v.right && all[i].y > v.bottom
+            for k in 0..i { assert std.f64.hypot(all[i].x - all[k].x, all[i].y - all[k].y) > 0.11 }
+        }
+    }
+}
+
+test "one curve for two equal levels is explained, if more were asked for" {
+    provide { std.tasks.PoolTasks } {
+        let d = desk(nlipse.Setup { least: 6.0, most: 6.0, count: 1, ..plain_setup([focus(-1.0, 0.0, 1.0), focus(1.0, 0.0, 1.0)]) })
+        assert d.s.notes().starts_with("Drawn in ")
+        d.type_into(.Count, "12")
+        d.picture()
+        assert d.s.notes() == "Both levels are the same, so there is one curve at most"
     }
 }
 

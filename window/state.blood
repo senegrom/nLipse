@@ -37,6 +37,14 @@ struct Typing { entry: Entry, before: str, text: str, marked: (u64, u64), troubl
 /// The room for the picture: its size in real pixels, and how many of them a point has.
 @derive(Copy, Eq) struct Area { w: u64 = 0, h: u64 = 0, across: f32 = 1.0, down: f32 = 1.0 }
 
+/// What a change has replaced. If another setup was opened all of it comes back. Else only the foci do, and the family with what depends on
+/// it: levels, view and colours stay as they are by then.
+struct Step { setup: nlipse.Setup, levels: nlipse.Leveling, sight: nlipse.Sight, whole: bool }
+
+/// Where the last change came from. A movement goes on as the same change: with the mouse as long as it holds the focus, with an arrow key
+/// while that is held, or if it is pressed again before the pause is over.
+@derive(Copy, Eq) enum By { Mouse, Keys, Other }
+
 struct State {
     /// Its levels do not count, `levels` has them. Its view is the one that "Reset view" leads to.
     setup: nlipse.Setup
@@ -86,9 +94,10 @@ struct State {
     /// The title and the text of the dialog, if there is one.
     trouble: Option<(str, str)> = .None
     ask: Option<Ask> = .None
-    /// The plots before this one, the newest last, and whether the one before the present movement is among them.
-    past: Vec<nlipse.Setup> = []
-    noted: bool = false
+    /// What the last changes have replaced, the newest last, and what the last undos have. And where the last change came from.
+    past: Vec<Step> = []
+    undone: Vec<Step> = []
+    last: By = .Other
     message: str = ""
 }
 
@@ -125,8 +134,9 @@ enum Msg {
     Add
     Remove
     RemoveOthers
-    /// To the plot before the last change.
+    /// Takes back the last change, or brings back the one that was taken back last.
     Undo
+    Redo
     Ask { what: Ask }
     /// What came of a file.
     Loaded { setup: nlipse.Setup }
@@ -137,25 +147,63 @@ enum Msg {
     Changed { focused: bool }
 }
 
-/// Does what is asked for, and remembers the plot before it if that has changed its foci or its family. A whole movement is one step.
+/// Does what is asked for, and remembers what it has replaced if that has changed the foci or the family.
 fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if msg is .Undo {
-        if s.past.is_empty() { return }
-        let last = s.past.len() - 1
-        s.show(s.past[last].clone())
-        s.past.truncate(last)
-        s.noted = false
-        cmds.focus(picture_id())
+    if msg is .Undo | .Redo {
+        if s.go(msg is .Redo) { cmds.focus(picture_id()) }
         return
     }
-    let (before, another) = (s.kept(), msg is .Loaded { .. })
+    let (before, held, restless) = (s.step(msg is .Loaded { .. }), s.hold is .Focus { .. }, s.restless)
+    let arrow: Option<bool> = if msg is .Plot { ev } && ev.kind is .Key { key, repeat } && !(key is .Delete) { .Some(repeat) } else { .None }
     act(mut s, move msg, mut cmds)
-    let changed = s.setup.foci != before.foci || s.setup.family != before.family || s.setup.parameter != before.parameter || another && s.kept() != before
-    if changed && !(s.noted && s.is_moving()) {
-        s.past.push(before)
-        if s.past.len() > MOST_STEPS { let _ = s.past.try_remove(0) }
+    let holds = s.hold is .Focus { .. }
+    if arrow is .Some(repeat) { s.remember(move before, .Keys, s.last is .Keys && (repeat || restless)) } else { s.remember(move before, if holds { .Mouse } else { .Other }, s.last is .Mouse && held && holds) }
+    if s.last is .Mouse && !holds {
+        s.last = .Other
+        // A focus that was brought back to its place has not been moved.
+        if s.past[s.past.len() - 1].setup.foci == s.setup.foci { let _ = try s.past.pop() }
     }
-    s.noted = s.is_moving() && (s.noted || changed)
+}
+
+fn State.step(s: State, whole: bool) -> Step { Step { setup: s.setup.clone(), levels: s.levels, sight: s.sight, whole } }
+
+/// Remembers what a change has replaced, if there was one that does not go on with the last one.
+fn State.remember(mut s: State, move before: Step, by: By, goes_on: bool) {
+    let old = before.setup
+    let changed = if before.whole {
+        // Levels that the picture is still to find are no difference.
+        before.sight != s.sight || !s.levels.fit_due && before.levels.asked != s.levels.asked || nlipse.Setup { least: s.setup.least, most: s.setup.most, ..old.clone() } != s.setup
+    } else { old.foci != s.setup.foci || old.family != s.setup.family || old.parameter != s.setup.parameter }
+    if !changed { return }
+    s.last = by
+    s.undone = []
+    if goes_on { return }
+    s.past.push(move before)
+    if s.past.len() > MOST_STEPS { let _ = s.past.try_remove(0) }
+}
+
+/// One change back, or forward again. False if there is none.
+fn State.go(mut s: State, forward: bool) -> bool {
+    let to = try { if forward { s.undone.pop()? } else { s.past.pop()? } } catch { _ => return false }
+    let now = s.step(to.whole)
+    if forward { s.past.push(move now) } else { s.undone.push(move now) }
+    s.hold = .Nothing
+    s.typing = .None
+    s.last = .Other
+    if to.whole || to.setup.foci.len() != s.setup.foci.len() { s.selected = .None }
+    if to.whole { s.setup = to.setup.clone(); s.levels = to.levels; s.sight = to.sight }
+    else {
+        if to.setup.family != s.setup.family || to.setup.parameter != s.setup.parameter {
+            s.setup.family = to.setup.family
+            s.setup.parameter = to.setup.parameter
+            s.setup.in_ratios = to.setup.in_ratios
+            s.levels = to.levels
+        }
+        s.setup.foci = to.setup.foci.clone()
+    }
+    s.roll_to(s.first_row)
+    s.touched()
+    true
 }
 
 fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -204,9 +252,12 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(cell_id(s.selected ?? 0, column))
         }
         .Add => {
-            // Not where one lies already, or nobody would see it.
-            let ((x, y), v) = (s.middle(), s.view())
-            for _ in 0..nlipse.MOST_FOCI { if [1u64 for f in s.setup.foci if f.x == x && f.y == y].is_empty() { break }; x += (v.right - v.left) / 20.0 }
+            // Not on top of another one, or nobody would see it, but beside it, and after ten in a row below them.
+            let ((x, y), v, f) = (s.middle(), s.view(), s.now())
+            for i in 0..100u64 {
+                let (right, down) = (x + (v.right - v.left) / 20.0 * (i % 10).to_f64(), y - (v.top - v.bottom) / 20.0 * (i / 10).to_f64())
+                if s.near(f.pixel(right, down)) is .None { x = right; y = down; break }
+            }
             if s.add(x, y) { cmds.focus(picture_id()) }
         }
         .Remove => if s.selected is .Some(i) { s.remove(i) }
@@ -218,7 +269,7 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.select(0)
             cmds.focus(picture_id())
         }
-        .Undo => ()
+        .Undo | .Redo => ()
         .Ask { what } => { s.take_over(); s.ask = .Some(what) }
         .Loaded { setup } => s.show(setup)
         .Said { message } => s.message = message
@@ -333,7 +384,13 @@ fn State.arrange(mut s: State, mut w: ui.Scene<Msg>) -> bool {
     let rolled: Option<(f32, f32, f32)> = if all > panel.h + 1.0 { .Some((panel.h, panel.h / all, std.num.min(w.scroll_of(panel_id()) / (all - panel.h), 1.0))) } else { .None }
     if rows == s.rows && rolled == s.rolled { return false }
     s.rolled = rolled
-    if rows != s.rows { s.rows = rows; s.roll_to(s.first_row) }
+    if rows != s.rows {
+        // A number in a row that goes out of sight is taken over.
+        let before = s.step(false)
+        s.rows = rows
+        s.roll_to(s.first_row)
+        s.remember(move before, .Other, false)
+    }
     true
 }
 
@@ -580,7 +637,7 @@ fn State.image_size(s: State) -> ui.Size {
 
 /// The place under the mouse and the value of the field there.
 fn State.reading(s: State) -> str {
-    let .Some((px, py)) = s.mouse else { return "Click into the plot to add a focus, or drag one. The values under the mouse are shown here." }
+    let .Some((px, py)) = s.mouse else { return "Click to add a focus, or drag one" }
     let (f, v) = (s.now(), s.now().view())
     let (x, y) = f.place(px, py)
     let digits = std.num.min(s.digits() + 2, 17)
@@ -601,7 +658,7 @@ fn State.notes(s: State) -> str {
     // As long as the keyboard is where the level was typed.
     if s.entered == .Some(.Least) && least > low { return "This view has no value as small as ${s.short(low)}, so a level near the minimum is shown" }
     if s.entered == .Some(.Most) && most < high { return "This view has no value as large as ${s.short(high)}, so a level near the maximum is shown" }
-    if low == high && s.setup.count > 1 { return "The lowest and the highest level are the same, so there is one curve" }
+    if low == high && s.setup.count > 1 { return "Both levels are the same, so there is one curve at most" }
     if s.setup.in_ratios && least <= 0.0 { return "A constant ratio needs levels above 0, so the levels are evenly spaced" }
     "Drawn in ${s.took / 1_000_000} ms, ${p.picture.xs.len()} × ${p.picture.ys.len()} pixels"
 }

@@ -1,6 +1,7 @@
 /// Which part of the plane is asked for, and what a picture of some size shows of it.
 namespace nlipse
 
+@derive(Copy, Eq)
 pub enum Sight {
     /// At least this region, as large as the picture allows, with the same scale across and up.
     Region { view: View }

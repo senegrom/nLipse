@@ -90,7 +90,7 @@ without opening one. Each says at its top how it is started. `try.ps1` starts th
 
 - There is no dialog before the window. The levels and the edges of the view can be typed in the window itself, and the last plot is there at once.
   "New plot" leads back to the first one, and "Remove others" leaves only the selected focus.
-- "Undo" or Ctrl+Z leads back one change of the foci or the family after the other, also after "New plot". The Java version forgets what was there.
+- "Undo" or Ctrl+Z takes back one change of the foci or the family after the other, also "New plot" and a setup that was opened, and Ctrl+Y brings it back. Levels, view and colours that were set meanwhile stay as they are. The Java version forgets what was there.
 - Pictures are always complete. The Java version draws coarse ones while something moves, and marks some as limited in precision; here nothing is.
 - Curves are always smooth, so there is no switch for it. Setup files keep Java's switch turned on.
 - With a constant ratio between the levels, the sliders work in ratios too.
