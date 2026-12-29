@@ -615,6 +615,13 @@ test "an undo takes back only what the change was about" {
         d.picture()
         d.tell(.Loaded { setup: nlipse.Setup.first() })
         assert d.s.kept() != all && d.s.past.len() == 1
+        // But if somebody has looked closer meanwhile that view would be lost.
+        d.host(ui.engine.EV_SCROLL, 0, 0.0, 72.0)
+        let closer = d.s.view()
+        d.tell(.Loaded { setup: nlipse.Setup.first() })
+        assert d.s.past.len() == 2 && d.s.view() != closer
+        d.tell(.Undo)
+        assert d.s.view() == closer
         d.tell(.Undo)
         assert d.s.kept() == all && d.s.view() == near
         d.tell(.Reset)
@@ -641,7 +648,8 @@ test "undo by the keys, also from a field, and by its button" {
             if !due { d.tell(.Add) }
         }
         d.click(control("exports/undo"))
-        assert d.s.setup.foci.len() == 2 && d.s.past.is_empty() && d.w.focused() == picture_id()
+        // The new focus was selected, and nobody is in its place.
+        assert d.s.setup.foci.len() == 2 && d.s.past.is_empty() && d.w.focused() == picture_id() && d.s.selected is .None
         d.ctrl(Y)
         assert d.s.setup.foci.len() == 3
         d.ctrl(Z)
@@ -653,9 +661,11 @@ test "undo by the keys, also from a field, and by its button" {
         assert d.s.setup.foci[0].weight == 5.0 && d.w.focused() == cell_id(0, 2)
         d.ctrl(Z)
         assert d.s.setup.foci[0].weight == 1.0
+        // A number that is half typed is given up for that, too.
         d.click(cell_id(0, 2))
+        d.keys("8")
         d.ctrl(Y)
-        assert d.s.setup.foci[0].weight == 5.0
+        assert d.s.setup.foci[0].weight == 5.0 && d.s.typing is .None && d.s.past.len() == 1
         // What is being typed is given up first.
         d.click(cell_id(1, 2))
         d.keys("75")
