@@ -10,7 +10,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, s
     s.dark = args[4] == "dark"
     let state = if args.len() > 5 { args[5].clone() } else { "" }
     if state == "families" { s.families_open = true }
-    if state == "trouble" { s.trouble = .Some(("The setup was not loaded", "C:\\plots\\old.properties\nfocus.0.x: '1,5' is not a number, the decimal sign is a point")) }
+    if state == "trouble" { s.trouble = .Some(("The setup was not loaded", "old.properties\nfocus.0.x: '1,5' is not a number, the decimal sign is a point")) }
     if state == "foci" { s.selected = .Some(1) }
     provide { ui.WindowHost, std.tasks.PoolTasks } {
         let scale = size[2].to_f64().to_f32() / 100.0

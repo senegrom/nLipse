@@ -11,6 +11,9 @@ fn draw(_id: Win, s: State, mut v: ui.View<Msg>) {
             }
             status(s, mut v)
         }
+        // On Windows the package calls the key Ctrl `cmd`.
+        v.key(.Char { ch: 122 }, ui.Mods { cmd: true }, .Undo)
+        v.key(.Char { ch: 121 }, ui.Mods { cmd: true }, .Redo)
         if s.families_open { families(s, mut v) }
         dialog(s, mut v)
     }
@@ -108,11 +111,12 @@ fn controls(s: State, mut v: ui.View<Msg>) {
     v.row("exports", ui.Box { gap: 8.0 }) { mut v =>
         ui.kit.button(mut v, "png", "Export PNG\u{2026}", ui.kit.ButtonStyle {}, theme, .Ask { what: .Png })
         ui.kit.button(mut v, "svg", "Export SVG\u{2026}", ui.kit.ButtonStyle {}, theme, .Ask { what: .Svg })
+        ui.kit.button(mut v, "undo", "Undo", ui.kit.ButtonStyle { disabled: s.past.is_empty() }, theme, .Undo)
     }
     v.text("help", HELP, s.quiet(mut v))
 }
 
-const HELP: str = "Blue: foci, the selected one orange.\nRed: minimum. Cyan: maximum.\nLeft button: add a focus, or move one\nRight button: remove a focus\nMiddle button: move the plane. Wheel: zoom\nArrow keys: move the selected focus\nShift and arrow keys: in small steps\nDelete: remove the selected focus"
+const HELP: str = "Blue: foci, the selected one orange.\nRed: minimum. Cyan: maximum.\nLeft button: add a focus, or move one\nRight button: remove a focus\nMiddle button: move the plane. Wheel: zoom\nArrow keys: move the selected focus\nShift and arrow keys: in small steps\nDelete: remove it. Ctrl+Z: undo. Ctrl+Y: redo"
 
 fn State.family_number(s: State) -> u64 {
     for i in 0..nlipse.FAMILIES.len() { if nlipse.FAMILIES[i].1 == s.setup.family { return i } }
@@ -201,6 +205,9 @@ fn field(s: State, mut v: ui.View<Msg>, key: str, label: str, entry: Entry, w: u
     })
     v.on_key(.Enter, ui.Mods {}, .Entered { entry })
     v.on_key(.Escape, ui.Mods {}, .TypingBack)
+    // A field would keep these keys to itself, though it has nothing to go back to. What is being typed is given up first, and then the last change.
+    v.on_key(.Char { ch: 122 }, ui.Mods { cmd: true }, if s.typing is .Some(one) && one.entry == entry && one.text != one.before { Msg.TypingBack } else { Msg.Undo })
+    v.on_key(.Char { ch: 121 }, ui.Mods { cmd: true }, .Redo)
     if entry is .Cell { row, column } {
         v.on_key(.Up, ui.Mods {}, .Step { row: std.u64.saturating_sub(row, 1), column })
         v.on_key(.Down, ui.Mods {}, .Step { row: row + 1, column })

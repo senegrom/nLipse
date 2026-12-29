@@ -136,8 +136,11 @@ fn carried_out(s: State, what: Ask, path: str) -> Msg needs { std.sys.Fs, std.ta
         nlipse.Refused { message } => message
         _ => "The plot does not fit into a PNG file"
     }
-    .Failed { title: match what { .Save => "The setup was not saved", .Load => "The setup was not loaded", _ => "The export failed" }, message: "$path\n$why" }
+    .Failed { title: match what { .Save => "The setup was not saved", .Load => "The setup was not loaded", _ => "The export failed" }, message: "${name_of(path)}\n$why" }
 }
+
+/// Without its folders, which would not fit into the dialog.
+fn name_of(path: str) -> str { if (try std.text.rfind(path, "\\")) is .Ok(at) { path[at + 1..].clone() } else { path.clone() } }
 
 fn reason(kind: std.sys.IoKind) -> str {
     match kind {

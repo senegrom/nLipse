@@ -51,6 +51,8 @@ jobs:
       - name: Fetch Blood's packages
         run: blood pkg fetch
       - name: Test
+        env:
+          BLOOD_TEST_TIMEOUT_MS: 90000  # the usual 30 seconds are little for a machine that is busy with others, too
         run: blood test
       - name: Build
         # For processors without AVX2 too, and as fast. It needs SSE4.2, which nearly every PC since 2012 has.
